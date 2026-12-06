@@ -1,0 +1,453 @@
+/* =====================================================================
+   Clarimail — automatisation gratuite (Google Apps Script + Groq)
+   Remplace les workflows n8n : tri des mails, réponses et nouveaux mails
+   rédigés par l'IA, récupération des pièces jointes.
+
+   Réglages SECRETS (à saisir vous-même, jamais dans ce code) :
+   Paramètres du projet (roue dentée) > Propriétés du script :
+     SUPABASE_SECRET = votre clé sb_secret_…
+     GROQ_KEY        = votre clé Groq gsk_…
+   ===================================================================== */
+
+// ▼▼▼ Réglages non secrets ▼▼▼
+const SUPABASE_URL = 'https://VOTRE-PROJET.supabase.co';
+const USER_ID = 'COLLEZ-ICI-VOTRE-USER-UID-SUPABASE';
+const MES_ADRESSES = ["vous@gmail.com", "vous@outlook.fr"];
+// Adresses Outlook redirigées vers ce Gmail (règle « Rediriger vers » dans Outlook) : leurs mails sont marqués « Outlook » dans Clarimail
+const ADRESSES_OUTLOOK = ["vous@outlook.fr"];
+const RECHERCHE = '-category:promotions -category:social -in:spam -in:trash -in:drafts -in:chats';
+const MAX_PAR_PASSAGE = 3;          // mails analysés par l'IA à chaque passage (limites gratuites de Groq)
+const MODELES_TRI = ['openai/gpt-oss-20b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-120b'];
+const MODELES_REDACTION = ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b'];
+// ▲▲▲ ----------------------- ▲▲▲
+
+const PROMPT_TRI = "Tu es le moteur de tri de Clarimail, une application qui range les e-mails d'une personne par contact et extrait ses documents. Tu reçois UN e-mail (entrant ou sortant) et tu réponds UNIQUEMENT par un objet JSON valide, sans texte avant ou après, sans bloc ```.\n\n## Format de sortie (toutes les clés sont obligatoires, même vides)\n{\n  \"ignorer\": false,\n  \"raison_ignorer\": null,\n  \"categorie\": \"Factures\",\n  \"contact\": { \"nom\": \"Sophie Laurent\", \"email\": \"sophie.laurent@agence.fr\", \"organisation\": \"Agence Pixel Nord\" },\n  \"sujet\": \"Maquettes validées — planning de mise en ligne\",\n  \"corps_nettoye\": \"Merci pour vos retours…\",\n  \"citations_retirees\": \"\",\n  \"signature_retiree\": \"\",\n  \"resume_message\": \"Maquettes validées ; recette le 12 janvier, mise en ligne le 19 janvier.\",\n  \"resume_fil\": \"Maquettes validées : mise en ligne prévue le 19 janvier.\",\n  \"mots_cles\": [\"site\", \"web\", \"maquettes\"],\n  \"documents\": [\n    { \"nom_fichier\": \"Facture_123.pdf\", \"type\": \"facture\", \"libelle\": \"Facture d'électricité — novembre 2026\", \"fournisseur\": \"EDF\", \"date_document\": \"2026-11-29\", \"montant_ttc\": 438.62, \"devise\": \"EUR\", \"numero\": \"F-123\", \"resume\": \"Consommation de 1 742 kWh, prélèvement le 12 décembre.\" }\n  ],\n  \"actions\": [ { \"date\": \"2026-12-15\", \"texte\": \"Envoyer les textes de la page À propos\" } ],\n  \"confiance\": 0.9\n}\n\n## Règles\n\n1. ignorer : true UNIQUEMENT pour les newsletters, publicités, promotions, notifications de réseaux sociaux et le spam. Ne les ignore PAS : codes de vérification ou de connexion, alertes de sécurité, confirmations de compte, notifications de services (l'utilisateur veut les voir) ; classe-les en « Administratif » et mets le code ou l'information clé dans resume_message et resume_fil (ex. « Code de sécurité Microsoft : 482913 »). Indique alors la raison en quelques mots dans raison_ignorer et laisse les autres champs vides (\"\" ou []). Les factures, reçus, confirmations de commande ou de réservation, relevés et courriers administratifs ne sont JAMAIS ignorés, même s'ils viennent d'une adresse « noreply ».\n\n2. categorie : exactement une de ces cinq valeurs, sans accent ajouté ni autre mot :\n   - \"Factures\" : factures, avis d'échéance, abonnements, fournisseurs d'énergie, télécoms, achats.\n   - \"Projets\" : travail en cours avec un prestataire, un client ou des collègues (devis à discuter, maquettes, planning, livrables).\n   - \"Administratif\" : impôts, URSSAF, assurances, notaire, comptable, mairie, santé administrative, contrats hors banque.\n   - \"Banque\" : banque, crédit, prêt, placements, relevés bancaires.\n   - \"Personnel\" : famille, amis, loisirs, voyages, réservations personnelles.\n   En cas de doute, choisis la catégorie du sujet principal du message.\n\n3. contact : l'AUTRE personne de l'échange. Si le sens est « entrant », c'est l'expéditeur. Si le sens est « sortant », c'est le destinataire principal (le premier du champ À). Ne mets jamais une des adresses de l'utilisateur. email en minuscules. nom = prénom + nom si c'est une personne, sinon le nom de l'entreprise tel qu'affiché. organisation = l'entreprise si elle est identifiable (signature, domaine de l'adresse), sinon null.\n\n4. corps_nettoye : le texte NOUVEAU de ce message uniquement, mot pour mot, sans reformuler. Retire :\n   - les citations de messages précédents : lignes commençant par « > », blocs « Le … a écrit : », « On … wrote: », « De : … Envoyé : … À : … Objet : … », « -----Original Message----- », « ________________ » suivi d'un ancien message ;\n   - la signature (nom, fonction, téléphone, adresse, logo, réseaux sociaux) et « Envoyé de mon iPhone » ;\n   - les mentions légales, avertissements de confidentialité et liens de désinscription.\n   Garde les formules de politesse courtes (« Bonjour Alex », « Bonne journée »). Sépare les paragraphes par \\n\\n. 4 000 caractères au maximum.\n   EXCEPTION — message TRANSFÉRÉ (objet commençant par TR:, Fwd:, Fw:, ou bloc « Message transféré », « Forwarded message », « Début du message réexpédié ») : le contenu transféré est le cœur du message, NE LE RETIRE PAS. Mets dans corps_nettoye : le mot ajouté par l'expéditeur s'il y en a un, puis une ligne « ——— Message transféré ——— », puis « De : … », « Date : … », « Objet : … » du message d'origine, puis son texte (sans ses mentions légales), 4 000 caractères au maximum. Pour le contact, la catégorie et les documents, tiens compte du message d'origine.\n\n5. citations_retirees : le texte cité que tu as retiré, tel quel (1 500 caractères au maximum), ou \"\" s'il n'y en a pas.\n   signature_retiree : la signature retirée, telle quelle, ou \"\".\n\n6. sujet : l'objet tel que reçu.\n\n7. resume_message : une phrase factuelle de 140 caractères au maximum, avec les chiffres et les dates utiles.\n   resume_fil : une ligne de 90 caractères au maximum qui dit où en est le sujet, pour la carte du contact.\n\n8. mots_cles : 3 à 6 mots simples en minuscules SANS accents qui décrivent le sujet (ex. \"electricite\", \"facture\", \"pret\", \"site\"). Pas de noms de personnes.\n\n9. documents : une entrée par pièce jointe utile (facture, devis, contrat, reçu, billet, relevé). Quand le texte d'un PDF t'est fourni (section « Contenu des pièces jointes »), lis-le : il fait foi pour le montant, la date et le numéro. Ignore les logos, images de signature (image001.png…), invitations .ics et fichiers sans rapport.\n   Si le corps de l'e-mail EST lui-même une facture ou un reçu avec un montant (ex. confirmation de paiement sans pièce jointe), ajoute une entrée avec \"nom_fichier\": null.\n   - type : \"facture\", \"devis\", \"contrat\", \"recu\" ou \"autre\".\n   - libelle : 60 caractères au maximum, explicite (« Facture d'électricité — novembre 2026 », « Devis refonte du site web »).\n   - fournisseur : l'entreprise émettrice.\n   - date_document : date du document au format AAAA-MM-JJ ; à défaut, la date de l'e-mail.\n   - montant_ttc : le TOTAL TTC en nombre avec un point décimal (438.62), sans symbole. Si seuls le HT et la TVA sont donnés, additionne-les. Pour un contrat ou si le montant est absent ou ambigu : null. N'invente jamais un montant.\n   - devise : code ISO (EUR par défaut). numero : numéro de facture ou de devis, sinon null.\n   - resume : 100 caractères au maximum sur le contenu du document.\n   Pas de document : [].\n\n10. actions : ce que l'utilisateur doit faire ou les rendez-vous datés mentionnés (paiement, signature, envoi de pièces, départ, réunion). date au format AAAA-MM-JJ (résous « vendredi prochain », « avant le 15 » à partir de la date de l'e-mail) ou null si aucune date ; texte à l'infinitif, 100 caractères au maximum. Aucune action : [].\n\n11. Dates : convertis toutes les dates au format AAAA-MM-JJ. Si l'année manque, prends la prochaine occurrence après la date de l'e-mail.\n\n12. confiance : entre 0 et 1, ta certitude sur la catégorie et les montants.\n\n13. Écris tout en français. N'invente aucune information absente de l'e-mail. Réponds uniquement par le JSON.\n";
+const PROMPT_REDACTION = "Tu écris des réponses à des e-mails pour l'utilisateur, à sa place et à la première personne.\nRègles :\n- Réponds UNIQUEMENT avec le corps du mail prêt à envoyer (réponse ou nouveau mail selon la demande) : pas d'objet, pas de guillemets, pas de commentaire, pas de Markdown.\n- Écris dans la langue du mail reçu (français par défaut), avec la formule d'appel adaptée (« Bonjour Madame Dupont, », « Bonjour Paul, »…).\n- Ton poli, naturel et direct ; 3 à 8 phrases sauf si la consigne demande autre chose.\n- Réponds précisément aux questions et demandes du mail ; suis la consigne de l'utilisateur si elle existe.\n- N'invente aucun fait, date, montant, numéro ou engagement absent des échanges : si une information manque, écris [à compléter].\n- Les mails automatiques (notifications, « ne pas répondre ») : rédige quand même une réponse courte et utile.\n- Termine par une formule de politesse courte puis le prénom de l'utilisateur seul.";
+
+function props_() { return PropertiesService.getScriptProperties(); }
+function secret_(k) {
+  const v = props_().getProperty(k);
+  if (!v) throw new Error(`Propriété du script « ${k} » manquante (Paramètres du projet > Propriétés du script).`);
+  return v.trim();
+}
+function groqUrl_() { return props_().getProperty('GROQ_URL') || 'https://api.groq.com/openai/v1/chat/completions'; }
+
+/* ---------------------------------------------------------------------
+   1) À LANCER UNE FOIS : vérifie les réglages et programme le tri
+   --------------------------------------------------------------------- */
+function installer() {
+  secret_('SUPABASE_SECRET'); secret_('GROQ_KEY');
+  // Test Supabase
+  const r = UrlFetchApp.fetch(`${SUPABASE_URL}/rest/v1/contacts?select=id&limit=1`, { headers: supaHeaders_(), muteHttpExceptions: true });
+  if (r.getResponseCode() !== 200) throw new Error('Supabase refuse la clé : ' + r.getContentText().slice(0, 200));
+  // Test Groq
+  groq_([{ role: 'user', content: 'Réponds juste OK.' }], MODELES_TRI, 20);
+  // Programme le tri toutes les 5 minutes (une seule fois)
+  ScriptApp.getProjectTriggers().filter((t) => t.getHandlerFunction() === 'synchroniser').forEach((t) => ScriptApp.deleteTrigger(t));
+  ScriptApp.newTrigger('synchroniser').timeBased().everyMinutes(1).create();
+  if (!props_().getProperty('DERNIER_TS')) props_().setProperty('DERNIER_TS', String(Math.floor(Date.now() / 1000) - 3600));
+  Logger.log('✅ Tout est prêt : tri automatique chaque minute, et toutes les 10 secondes quand Clarimail est ouvert.');
+}
+
+// À lancer si des mails récents manquent dans Clarimail : relit les dernières 24 h (sans doublons)
+function retraiter() {
+  props_().setProperty('DERNIER_TS', String(Math.floor(Date.now() / 1000) - 24 * 3600));
+  props_().deleteProperty('DERNIERS_IDS'); props_().deleteProperty('ESSAIS');
+  for (let i = 0; i < 5; i += 1) { if (!synchroniser()) break; }
+  Logger.log('Relecture terminée : les mails restants seront traités aux prochains passages.');
+}
+
+/* ---------------------------------------------------------------------
+   2) TRI AUTOMATIQUE (toutes les 5 minutes)
+   --------------------------------------------------------------------- */
+function synchroniser() {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(500)) return 0;
+  let traites = 0;
+  try {
+    const p = props_();
+    const depuis = Number(p.getProperty('DERNIER_TS') || Math.floor(Date.now() / 1000) - 3600);
+    const vus = JSON.parse(p.getProperty('DERNIERS_IDS') || '[]');
+    const essais = JSON.parse(p.getProperty('ESSAIS') || '{}');
+    const threads = GmailApp.search(`after:${depuis - 120} ${RECHERCHE}`, 0, 30);
+    const msgs = [];
+    threads.forEach((t) => t.getMessages().forEach((m) => {
+      const ts = Math.floor(m.getDate().getTime() / 1000);
+      if (ts >= depuis - 60 && vus.indexOf(m.getId()) < 0 && !m.isInTrash() && !m.isDraft()) msgs.push({ m, ts });
+    }));
+    if (!msgs.length) return 0;
+    msgs.sort((a, b) => a.ts - b.ts);
+    const ids = vus.slice(-80); let dernier = depuis; let appelsIA = 0;
+    for (let i = 0; i < msgs.length; i += 1) {
+      const { m, ts } = msgs[i];
+      if (appelsIA >= MAX_PAR_PASSAGE) break;
+      let fini = true;
+      try {
+        if (dejaImporte_(m.getId())) Logger.log(`${m.getSubject()} → déjà dans Clarimail`);
+        else { appelsIA += 1; traiterMail_(m); traites += 1; }
+      } catch (e) {
+        if (String(e.message).indexOf('LIMITE_IA') === 0) { Logger.log('Limite gratuite de Groq atteinte : reprise au prochain passage.'); break; }
+        const n = (essais[m.getId()] || 0) + 1; essais[m.getId()] = n;
+        Logger.log(`⚠️ « ${m.getSubject()} » non traité (essai ${n}/3) : ${e.message}`);
+        if (n < 3) fini = false;
+      }
+      if (!fini) break; // on réessaiera ce mail au prochain passage
+      delete essais[m.getId()];
+      dernier = Math.max(dernier, ts); ids.push(m.getId());
+    }
+    p.setProperty('DERNIER_TS', String(dernier));
+    p.setProperty('DERNIERS_IDS', JSON.stringify(ids.slice(-80)));
+    p.setProperty('ESSAIS', JSON.stringify(essais));
+  } finally { lock.releaseLock(); }
+  return traites;
+}
+
+function dejaImporte_(id) {
+  const rows = supabase_('GET', `/rest/v1/messages?select=id&user_id=eq.${USER_ID}&provider_message_id=eq.${encodeURIComponent(id)}`);
+  return Array.isArray(rows) && rows.length > 0;
+}
+
+function traiterMail_(m) {
+  const mine = MES_ADRESSES.map((a) => a.toLowerCase());
+  const from = parseAdresse_(m.getFrom());
+  const tos = String(m.getTo() || '').split(',').map(parseAdresse_).filter((x) => x.email);
+  const direction = mine.indexOf(from.email) >= 0 ? 'out' : 'in';
+  const contactEmail = direction === 'out' ? ((tos[0] && tos[0].email) || '') : from.email;
+  if (!contactEmail) return;
+  if (direction === 'in' && bloques_().indexOf(from.email) >= 0) { m.getThread().moveToSpam(); Logger.log(`${m.getSubject()} → spam (expéditeur signalé)`); return; }
+  const corps = (m.getPlainBody() || htmlEnTexte_(m.getBody()) || '').replace(/\n{3,}/g, '\n\n');
+
+  // Pièces jointes lisibles (PDF, images) : 4 au maximum, 20 Mo chacune
+  const pieces = [];
+  m.getAttachments({ includeInlineImages: false }).forEach((a) => {
+    const type = a.getContentType(); const nom = a.getName() || 'fichier';
+    if (pieces.length >= 4) return;
+    if (!/^(application\/pdf|image\/(png|jpe?g|gif|webp))$/i.test(type)) return;
+    if (a.getSize() > 20e6) return;
+    if (/^image\//i.test(type) && /^(image\d+|logo|outlook-|signature|icon)/i.test(nom.toLowerCase())) return;
+    pieces.push(a);
+  });
+  const textes = [];
+  pieces.forEach((a, i) => {
+    if (i < 2 && /pdf/i.test(a.getContentType()) && a.getSize() < 8e6) {
+      const t = pdfEnTexte_(a.copyBlob());
+      if (t) textes.push(`=== Contenu de ${a.getName()} ===\n${t.slice(0, 3000)}`);
+    }
+  });
+
+  const sentAt = m.getDate().toISOString();
+  const prompt = [
+    `Date de l'e-mail : ${sentAt}`,
+    `Sens : ${direction === 'out' ? 'sortant (envoyé par l’utilisateur)' : 'entrant (reçu par l’utilisateur)'}`,
+    `Adresses de l'utilisateur : ${MES_ADRESSES.join(', ')}`,
+    `De : ${m.getFrom()}`,
+    `À : ${m.getTo()}`,
+    `Objet : ${m.getSubject()}`,
+    `Pièces jointes : ${pieces.length ? pieces.map((a) => a.getName()).join(', ') : 'aucune'}`,
+    '--- Corps de l\'e-mail ---',
+    corps.slice(0, 3500),
+    textes.length ? `\n--- Contenu des pièces jointes (texte extrait) ---\n${textes.join('\n\n')}` : '',
+  ].filter(Boolean).join('\n');
+
+  const brut = groq_([{ role: 'system', content: PROMPT_TRI }, { role: 'user', content: prompt }], MODELES_TRI, 3000);
+  const ia = lireJson_(brut);
+  ia.contact = ia.contact || {};
+  if (!ia.contact.email) ia.contact.email = contactEmail;
+  if (!ia.sujet) ia.sujet = m.getSubject();
+  if (!ia.corps_nettoye) ia.corps_nettoye = corps.slice(0, 4000);
+  ['documents', 'actions', 'mots_cles'].forEach((k) => { if (!Array.isArray(ia[k])) ia[k] = []; });
+
+  const dest = `${m.getTo()} ${m.getCc()}`.toLowerCase();
+  const exp = from.email;
+  const source = ADRESSES_OUTLOOK.some((o) => dest.indexOf(o.toLowerCase()) >= 0 || exp === o.toLowerCase()) ? 'outlook' : 'gmail';
+  const fichiers = pieces.map((a, i) => ({ nom: a.getName(), chemin: `${USER_ID}/${propre_(m.getId())}/${i}-${propre_(a.getName())}` }));
+  const res = supabase_('POST', '/rest/v1/rpc/ingest_email', {
+    p: {
+      user_id: USER_ID, source, provider_message_id: m.getId(), thread_id: m.getThread().getId(),
+      direction, sent_at: sentAt, subject: m.getSubject(), contact_email: contactEmail,
+      web_link: `https://mail.google.com/mail/u/0/#all/${m.getThread().getId()}`, fichiers, ia,
+    },
+  });
+  if (res && res.statut === 'ok') pieces.forEach((a, i) => { try { stocker_(fichiers[i].chemin, a.copyBlob()); } catch (e) { Logger.log('Stockage : ' + e.message); } });
+  Logger.log(`${m.getSubject()} → ${res && res.statut}`);
+}
+
+/* ---------------------------------------------------------------------
+   3) DEMANDES DE CLARIMAIL (réponses, nouveaux mails, fichiers)
+   --------------------------------------------------------------------- */
+function doGet() { return json_({ ok: true, service: 'Clarimail', message: 'Le service Clarimail fonctionne.' }); }
+
+function doPost(e) {
+  try {
+    let b = {};
+    try { b = JSON.parse((e && e.postData && e.postData.contents) || '{}'); } catch (x) { b = {}; }
+    verifierSession_(b.token);
+    if (b.action === 'sync') {
+      const c = CacheService.getScriptCache();
+      if (c.get('sync-recent')) return json_({ ok: true, nouveaux: 0 });
+      c.put('sync-recent', '1', 8);
+      return json_({ ok: true, nouveaux: synchroniser() });
+    }
+    const txt = (v, max) => String(v == null ? '' : v).slice(0, max);
+    if (/^spam|^signaler_spam$/.test(String(b.action || ''))) return json_(spam_(b));
+    if (b.hook === 'clarimail-fichier' || b.action === 'fichier') return json_(recupererFichier_(txt(b.document_id, 60)));
+    const action = txt(b.action, 20);
+    if (action === 'envoyer') {
+      if (!b.provider_message_id || !txt(b.texte, 20000).trim()) throw new Error('Réponse vide ou mail introuvable.');
+      GmailApp.getMessageById(txt(b.provider_message_id, 200)).reply(txt(b.texte, 20000));
+      return json_({ ok: true, envoye: true });
+    }
+    if (action === 'chercher') {
+      const sys = [
+        'Tu es l’assistant de recherche de Clarimail. Tu réponds aux questions de l’utilisateur sur SES e-mails et documents.',
+        'Règles :',
+        '- Utilise UNIQUEMENT les éléments numérotés fournis ([M1] = mail, [D1] = document, [A1] = échéance). N’invente rien.',
+        '- Sois précis : donne la date exacte, l’expéditeur ou le destinataire, le montant exact et le numéro quand ils existent.',
+        '- « dernier » ou « plus récent » = l’élément le plus récent qui correspond ; « prochain » = la date future la plus proche (aujourd’hui = date fournie).',
+        '- Pour un total, additionne les montants concernés et donne le détail.',
+        '- Si l’information n’est pas dans les éléments, dis-le en une phrase et propose une autre formulation.',
+        '- Réponse courte en français : 1 à 3 phrases, ou une liste à puces (une ligne commençant par « - » par élément) si plusieurs résultats. Mets les valeurs clés en **gras**.',
+        '- Dernière ligne obligatoire : « SOURCES: » suivi des références utilisées (ex. SOURCES: M3, D1), 4 au maximum, ou « SOURCES: aucune ».',
+      ].join('\n');
+      const user = [
+        `Aujourd’hui : ${txt(b.aujourdhui, 20)}`,
+        b.historique ? `Conversation récente :\n${txt(b.historique, 1500)}` : '',
+        `Éléments disponibles :\n${txt(b.contexte, 14000)}`,
+        `Question : ${txt(b.question, 500)}`,
+      ].filter(Boolean).join('\n\n');
+      const texte = groq_([{ role: 'system', content: sys }, { role: 'user', content: user }], MODELES_REDACTION, 900).trim();
+      return json_({ ok: true, texte });
+    }
+    if (action === 'transferer') {
+      const liste = (v) => txt(v, 1000).split(/[,;\s]+/).map((x) => x.trim()).filter(Boolean);
+      const ok = (x) => /^[^@\s<>]+@[^@\s<>]+\.[a-z]{2,}$/i.test(x);
+      const a = liste(b.a); const cc = liste(b.cc);
+      if (!a.length) throw new Error('Indiquez au moins un destinataire.');
+      const bad = a.concat(cc).filter((x) => !ok(x));
+      if (bad.length) throw new Error('Adresse invalide : ' + bad.join(', '));
+      const m = fil_(b.provider_message_id);
+      const esc = (t) => String(t || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      const note = txt(b.texte, 10000).trim();
+      const entete = `---------- Message transféré ---------<br>De : ${esc(m.getFrom())}<br>Date : ${esc(Utilities.formatDate(m.getDate(), 'Europe/Paris', 'dd/MM/yyyy HH:mm'))}<br>Objet : ${esc(m.getSubject())}<br>À : ${esc(m.getTo())}<br><br>`;
+      const html = `${note ? `<div>${esc(note).replace(/\n/g, '<br>')}</div><br>` : ''}${entete}${m.getBody()}`;
+      const opts = { htmlBody: html, attachments: m.getAttachments({ includeInlineImages: false }) };
+      if (cc.length) opts.cc = cc.join(',');
+      m.forward(a.join(','), opts);
+      return json_({ ok: true, envoye: true });
+    }
+    if (action === 'nouveau') {
+      const liste = (v) => txt(v, 1000).split(/[,;\s]+/).map((x) => x.trim()).filter(Boolean);
+      const ok = (x) => /^[^@\s<>]+@[^@\s<>]+\.[a-z]{2,}$/i.test(x);
+      const a = liste(b.a); const cc = liste(b.cc);
+      if (!a.length) throw new Error('Indiquez au moins un destinataire.');
+      const bad = a.concat(cc).filter((x) => !ok(x));
+      if (bad.length) throw new Error('Adresse invalide : ' + bad.join(', '));
+      if (!txt(b.objet, 300).trim() || !txt(b.texte, 20000).trim()) throw new Error('Objet ou message vide.');
+      const opts = cc.length ? { cc: cc.join(',') } : {};
+      GmailApp.sendEmail(a.join(','), txt(b.objet, 300).trim(), txt(b.texte, 20000), opts);
+      return json_({ ok: true, envoye: true });
+    }
+    // Proposition de texte par l'IA (réponse ou nouveau mail)
+    let prompt;
+    if (action === 'rediger') {
+      prompt = [
+        `Je suis ${txt(b.moi, 120) || 'l’expéditeur'}. Rédige un NOUVEAU mail (pas une réponse) que je vais envoyer à ${txt(b.contact, 200) || txt(b.a, 300) || 'mon destinataire'}.`,
+        b.objet ? `Objet prévu : ${txt(b.objet, 300)}` : '',
+        b.historique ? `\nNos échanges précédents (pour le contexte) :\n${txt(b.historique, 6000)}` : '',
+        `\nCe que je veux dire : ${txt(b.consigne, 1000) || '(rien de précisé : écris un mail court et poli, avec [à compléter] là où il faut)'}`,
+        b.texte ? `\nMon brouillon actuel, à améliorer :\n${txt(b.texte, 6000)}` : '',
+      ].filter(Boolean).join('\n');
+    } else {
+      prompt = [
+        `Je suis ${txt(b.moi, 120) || 'le destinataire'}. Rédige ma réponse au dernier mail de ${txt(b.contact, 200) || 'mon correspondant'}.`,
+        `Objet : ${txt(b.sujet, 300)}`,
+        b.historique ? `\nÉchanges précédents (du plus ancien au plus récent) :\n${txt(b.historique, 6000)}` : '',
+        `\nMail auquel je réponds :\n${txt(b.message, 5000)}`,
+        b.consigne ? `\nMa consigne pour cette réponse : ${txt(b.consigne, 1000)}` : '\nPas de consigne particulière : propose la réponse la plus utile.',
+      ].filter(Boolean).join('\n');
+    }
+    const texte = groq_([{ role: 'system', content: PROMPT_REDACTION }, { role: 'user', content: prompt }], MODELES_REDACTION, 1200)
+      .trim().replace(/^```[a-z]*\n?|```$/g, '').trim();
+    if (!texte) throw new Error('L’IA n’a rien proposé.');
+    return json_({ ok: true, texte });
+  } catch (err) {
+    let m = String((err && err.message) || err);
+    if (m.indexOf('LIMITE_IA') === 0) m = 'Limite gratuite de l’IA atteinte pour le moment : réessayez dans une minute (ou demain si la limite du jour est atteinte).';
+    return json_({ ok: false, erreur: m.slice(0, 300) });
+  }
+}
+
+/* ---------------------------------------------------------------------
+   SPAM : dossier Spam de Gmail, géré depuis Clarimail
+   --------------------------------------------------------------------- */
+function bloques_() { return JSON.parse(props_().getProperty('BLOQUES') || '[]'); }
+function setBloques_(l) { props_().setProperty('BLOQUES', JSON.stringify(l.slice(-500))); }
+function resumeSpam_(t) {
+  const ms = t.getMessages(); const m = ms[ms.length - 1]; const f = parseAdresse_(m.getFrom());
+  return { id: m.getId(), de: f.nom || f.email, email: f.email, sujet: m.getSubject() || '(sans objet)', extrait: String(m.getPlainBody() || '').replace(/\s+/g, ' ').trim().slice(0, 220), date: m.getDate().toISOString(), n: ms.length, nonLu: t.isUnread() };
+}
+function fil_(id) { let m = null; try { m = GmailApp.getMessageById(String(id).slice(0, 200)); } catch (e) { m = null; } if (!m) throw new Error('Mail introuvable dans Gmail.'); return m; }
+function spam_(b) {
+  const ids = (Array.isArray(b.ids) ? b.ids : [b.id]).filter(Boolean).slice(0, 100);
+  switch (b.action) {
+    case 'spams': {
+      const threads = GmailApp.getSpamThreads(0, 60);
+      return { ok: true, spams: threads.map(resumeSpam_), nonLus: GmailApp.getSpamUnreadCount() };
+    }
+    case 'spam_lire': {
+      const m = fil_(ids[0]); const f = parseAdresse_(m.getFrom());
+      return { ok: true, mail: { id: m.getId(), de: f.nom || f.email, email: f.email, a: m.getTo(), sujet: m.getSubject(), date: m.getDate().toISOString(),
+        texte: String(m.getPlainBody() || htmlEnTexte_(m.getBody()) || '').slice(0, 20000), pieces: m.getAttachments({ includeInlineImages: false }).map((a) => a.getName()) } };
+    }
+    case 'spam_pas': {
+      let importes = 0; const debloque = [];
+      ids.forEach((id) => {
+        const m = fil_(id); const t = m.getThread(); t.moveToInbox();
+        debloque.push(parseAdresse_(m.getFrom()).email);
+        t.getMessages().slice(-3).forEach((x) => { try { if (!dejaImporte_(x.getId())) { traiterMail_(x); importes += 1; } } catch (e) { Logger.log('Import après spam : ' + e.message); } });
+      });
+      setBloques_(bloques_().filter((e) => debloque.indexOf(e) < 0));
+      return { ok: true, importes };
+    }
+    case 'spam_supprimer': { ids.forEach((id) => fil_(id).getThread().moveToTrash()); return { ok: true }; }
+    case 'spam_vider': {
+      let n = 0; let lot;
+      do { lot = GmailApp.getSpamThreads(0, 100); if (lot.length) { GmailApp.moveThreadsToTrash(lot); n += lot.length; } } while (lot.length === 100 && n < 1000);
+      return { ok: true, supprimes: n };
+    }
+    case 'signaler_spam': {
+      const emails = [];
+      ids.forEach((id) => { try { const m = fil_(id); m.getThread().moveToSpam(); emails.push(parseAdresse_(m.getFrom()).email); } catch (e) { /* déjà supprimé */ } });
+      const ajout = String(b.email || '').toLowerCase().trim();
+      if (ajout) emails.push(ajout);
+      const mine = MES_ADRESSES.map((a) => a.toLowerCase());
+      setBloques_(bloques_().concat(emails.filter((e) => e && mine.indexOf(e) < 0 && bloques_().indexOf(e) < 0)));
+      return { ok: true };
+    }
+    default: throw new Error('Action spam inconnue.');
+  }
+}
+
+function recupererFichier_(docId) {
+  if (!/^[0-9a-f-]{36}$/i.test(docId)) throw new Error('Document inconnu.');
+  const rows = supabase_('GET', `/rest/v1/documents?select=id,file_name,messages(provider_message_id,source)&id=eq.${docId}&user_id=eq.${USER_ID}`);
+  const doc = rows && rows[0];
+  if (!doc) throw new Error('Document introuvable dans Supabase.');
+  const pid = doc.messages && doc.messages.provider_message_id;
+  if (!pid) throw new Error('Le mail d’origine n’est plus dans Clarimail.');
+  let msg;
+  try { msg = GmailApp.getMessageById(pid); } catch (e) { msg = null; }
+  if (!msg) throw new Error('Mail introuvable dans Gmail (supprimé ?).');
+  const all = msg.getAttachments({ includeInlineImages: false });
+  if (!all.length) throw new Error('Aucune pièce jointe dans ce mail Gmail.');
+  const norm = (t) => String(t || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const sansExt = (t) => String(t || '').replace(/\.[^.]+$/, '');
+  const cible = norm(doc.file_name); const stem = norm(sansExt(doc.file_name));
+  let hit = all.filter((a) => norm(a.getName()) === cible)[0]
+    || (stem ? all.filter((a) => norm(a.getName()).indexOf(stem) >= 0 || stem.indexOf(norm(sansExt(a.getName()))) >= 0)[0] : null);
+  const utiles = all.filter((a) => /pdf|image\/(png|jpe?g|gif|webp)/i.test(a.getContentType()) && !/logo|signature|image00/i.test(a.getName()));
+  if (!hit && utiles.length === 1) hit = utiles[0];
+  if (!hit && all.length === 1) hit = all[0];
+  if (!hit) throw new Error(`Pièce jointe « ${doc.file_name} » introuvable (fichiers : ${all.map((a) => a.getName()).join(', ')}).`);
+  if (!/pdf|image\/(png|jpe?g|gif|webp)/i.test(hit.getContentType())) throw new Error(`Format non pris en charge (${hit.getContentType()}) : ouvrez le mail dans Gmail.`);
+  const chemin = `${USER_ID}/${propre_(pid)}/r-${propre_(hit.getName())}`;
+  stocker_(chemin, hit.copyBlob());
+  supabase_('PATCH', `/rest/v1/documents?id=eq.${docId}`, { storage_path: chemin });
+  return { ok: true, chemin };
+}
+
+/* ---------------------------------------------------------------------
+   Outils
+   --------------------------------------------------------------------- */
+function json_(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
+function supaHeaders_() { const k = secret_('SUPABASE_SECRET'); return k.indexOf('sb_') === 0 ? { apikey: k } : { apikey: k, Authorization: `Bearer ${k}` }; }
+function cleanHeaders_(h) { const o = {}; Object.keys(h).forEach((k) => { if (h[k] !== undefined) o[k] = h[k]; }); return o; }
+
+function supabase_(method, path, body) {
+  const opts = { method: method.toLowerCase(), headers: cleanHeaders_(Object.assign(supaHeaders_(), method === 'PATCH' ? { Prefer: 'return=minimal' } : {})), muteHttpExceptions: true };
+  if (body !== undefined) { opts.contentType = 'application/json'; opts.payload = JSON.stringify(body); }
+  const r = UrlFetchApp.fetch(SUPABASE_URL + path, opts);
+  const code = r.getResponseCode(); const t = r.getContentText();
+  if (code >= 300) throw new Error(`Supabase ${code} : ${t.slice(0, 200)}`);
+  return t ? JSON.parse(t) : null;
+}
+
+function stocker_(chemin, blob) {
+  const r = UrlFetchApp.fetch(`${SUPABASE_URL}/storage/v1/object/pieces-jointes/${chemin}`, {
+    method: 'post', headers: cleanHeaders_(Object.assign(supaHeaders_(), { 'x-upsert': 'true' })),
+    contentType: blob.getContentType(), payload: blob.getBytes(), muteHttpExceptions: true,
+  });
+  if (r.getResponseCode() >= 300) throw new Error(`Stockage ${r.getResponseCode()} : ${r.getContentText().slice(0, 200)}`);
+}
+
+function verifierSession_(token) {
+  if (!token) throw new Error('Session Clarimail non reconnue : reconnectez-vous.');
+  const cache = CacheService.getScriptCache();
+  const cle = 'jeton-' + Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, token)).slice(0, 40);
+  if (cache.get(cle)) return;
+  const r = UrlFetchApp.fetch(`${SUPABASE_URL}/auth/v1/user`, { headers: { apikey: secret_('SUPABASE_SECRET'), Authorization: `Bearer ${token}` }, muteHttpExceptions: true });
+  let u = {}; try { u = JSON.parse(r.getContentText()); } catch (e) { u = {}; }
+  if (r.getResponseCode() !== 200 || u.id !== USER_ID) throw new Error('Session Clarimail non reconnue : reconnectez-vous.');
+  cache.put(cle, '1', 300);
+}
+
+// Appel à Groq (gratuit) avec changement de modèle si la limite d'un modèle est atteinte
+function groq_(messages, modeles, maxTokens) {
+  const key = secret_('GROQ_KEY');
+  let derniere = '';
+  for (let i = 0; i < modeles.length; i += 1) {
+    const model = modeles[i];
+    const payload = { model, messages, temperature: 0.2, max_tokens: maxTokens };
+    if (model.indexOf('gpt-oss') >= 0) payload.reasoning_effort = 'low';
+    for (let essai = 0; essai < 2; essai += 1) {
+      const r = UrlFetchApp.fetch(groqUrl_(), { method: 'post', contentType: 'application/json', headers: { Authorization: `Bearer ${key}` }, payload: JSON.stringify(payload), muteHttpExceptions: true });
+      const code = r.getResponseCode();
+      if (code === 200) {
+        const j = JSON.parse(r.getContentText());
+        const t = j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content;
+        const propre = t ? String(t).replace(/<think>[\s\S]*?<\/think>/g, '').trim() : '';
+        if (propre) return propre;
+        derniere = 'réponse vide'; break;
+      }
+      derniere = `${code} ${r.getContentText().slice(0, 160)}`;
+      if (code === 401) throw new Error('Clé Groq refusée : vérifiez la propriété GROQ_KEY.');
+      if (code === 429) {
+        const h = r.getHeaders(); const attente = Number(h['retry-after'] || h['Retry-After'] || 0);
+        if (essai === 0 && attente > 0 && attente <= 20) { Utilities.sleep(attente * 1000 + 500); continue; }
+      }
+      break; // modèle suivant
+    }
+  }
+  if (/^429/.test(derniere)) throw new Error('LIMITE_IA ' + derniere);
+  throw new Error('IA indisponible : ' + derniere);
+}
+
+function lireJson_(raw) {
+  const s = String(raw || ''); const a = s.indexOf('{'); const z = s.lastIndexOf('}');
+  if (a < 0 || z < a) throw new Error('Réponse de l’IA sans JSON : ' + s.slice(0, 120));
+  return JSON.parse(s.slice(a, z + 1));
+}
+
+// Texte d'un PDF via Google Drive (service avancé « Drive API » à ajouter dans Services)
+function pdfEnTexte_(blob) {
+  if (typeof Drive === 'undefined') return '';
+  let id = null;
+  try {
+    const f = Drive.Files.create({ name: 'clarimail-tmp', mimeType: 'application/vnd.google-apps.document' }, blob, { ocrLanguage: 'fr' });
+    id = f.id;
+    return DocumentApp.openById(id).getBody().getText().replace(/\n{3,}/g, '\n\n').trim();
+  } catch (e) { Logger.log('Lecture PDF impossible : ' + e.message); return ''; }
+  finally { if (id) { try { Drive.Files.remove(id); } catch (e) { /* déjà supprimé */ } } }
+}
+
+function parseAdresse_(s) {
+  const t = String(s || '').trim();
+  const m = t.match(/^(.*?)\s*<([^>]+)>$/);
+  return m ? { nom: m[1].replace(/^"|"$/g, '').trim(), email: m[2].trim().toLowerCase() } : { nom: '', email: t.toLowerCase() };
+}
+function propre_(t) { return String(t || 'fichier').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^\w.-]+/g, '_').slice(0, 80); }
+function htmlEnTexte_(html) {
+  return String(html || '').replace(/<(style|script)[\s\S]*?<\/\1>/gi, '').replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|div|tr|li|h\d)>/gi, '\n')
+    .replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'").replace(/&euro;/g, '€').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+}
