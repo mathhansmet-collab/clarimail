@@ -398,6 +398,11 @@ function spam_(b) {
       return { ok: true };
     }
     case 'corbeille_vider': return { ok: true, supprimes: viderCorbeille_() };
+    case 'corbeille_mettre': {
+      let n = 0;
+      ids.forEach((id) => { try { fil_(id).moveToTrash(); n += 1; } catch (e) { /* déjà supprimé dans Gmail */ } });
+      return { ok: true, n };
+    }
     case 'corbeille_lire':
     case 'promo_supprimer':
     case 'promo_lire':

@@ -2801,10 +2801,13 @@ export default function Clarimail() {
     fill(DOCUMENTS, DOCUMENTS.filter((d) => !msgIds.has(d.messageId) && contactById(d.contactId)));
     fill(ACTIONS, ACTIONS.filter((a) => !msgIds.has(a.messageId) && contactById(a.contactId)));
   };
-  const runDelete = async ({ docFilter, table, id, localPred, done }) => {
+  const runDelete = async ({ docFilter, table, id, localPred, done, gmailIds = [], trashItems = [] }) => {
     setConfirm((x) => x && { ...x, busy: true });
     try {
       if (live) {
+        // Le mail part aussi dans la corbeille de Gmail (restaurable depuis l'onglet Corbeille)
+        const ids = gmailIds.filter(Boolean);
+        if (ids.length && isAppsScript(config && config.n8n)) { await callN8n({ action: 'corbeille_mettre', ids }); setTrashCount((n) => n + 1); }
         const sb = getClient(config);
         const paths = DOCUMENTS.filter(docFilter).map((d) => d.storagePath).filter(Boolean);
         if (paths.length) await sb.storage.from('pieces-jointes').remove(paths);
@@ -2813,6 +2816,8 @@ export default function Clarimail() {
         if (!data || !data.length) throw new Error('la base a refusé la suppression : lancez d’abord la mise à jour SQL du guide (droits de suppression)');
         await load(true);
       } else {
+        trashItems.forEach((t) => DEMO_TRASH.unshift(t));
+        if (trashItems.length) setTrashCount((n) => n + 1);
         removeLocally(localPred);
         setVersion((v) => v + 1);
       }
@@ -2823,24 +2828,32 @@ export default function Clarimail() {
       notify(`Suppression impossible : ${e.message || e}`);
     }
   };
+  const toTrashItem = (c, m) => ({ id: `tr-${m.id}`, de: c.name, email: c.email, sujet: m.subject, extrait: String(m.text || '').slice(0, 200), date: m.date, n: 1, nonLu: false });
+  const viaTrash = !live || isAppsScript(config && config.n8n);
   const askDeleteMessage = (c, m) => setConfirm({
-    title: 'Supprimer ce mail ?',
-    text: `« ${m.subject} » sera retiré de Clarimail, avec ses pièces jointes et ses échéances. Il reste intact dans ${c.source === 'outlook' ? 'Outlook' : 'Gmail'}.`,
-    label: 'Supprimer le mail',
+    title: 'Mettre ce mail à la corbeille ?',
+    text: viaTrash
+      ? `« ${m.subject} » ira dans la Corbeille (Clarimail et Gmail). Vous pourrez le restaurer depuis l’onglet Corbeille jusqu’au prochain vidage.`
+      : `« ${m.subject} » sera retiré de Clarimail, avec ses pièces jointes et ses échéances. Il reste intact dans ${c.source === 'outlook' ? 'Outlook' : 'Gmail'}.`,
+    label: viaTrash ? 'Mettre à la corbeille' : 'Supprimer le mail',
     run: () => runDelete({
       docFilter: (d) => d.messageId === m.id, table: 'messages', id: m.id,
       localPred: (_c, x) => x.id === m.id,
-      done: () => { if (c.messages.length <= 1) select(null, null); notify('Mail supprimé de Clarimail (toujours présent dans votre boîte)'); },
+      gmailIds: [m.providerId], trashItems: [toTrashItem(c, m)],
+      done: () => { if (c.messages.length <= 1) select(null, null); notify(viaTrash ? 'Mail mis à la corbeille' : 'Mail supprimé de Clarimail (toujours présent dans votre boîte)'); },
     }),
   });
   const askDeleteThread = (c) => setConfirm({
-    title: 'Supprimer toute la discussion ?',
-    text: `Les ${c.messages.length} mail${c.messages.length > 1 ? 's' : ''} avec ${c.name} seront retirés de Clarimail, avec leurs pièces jointes et échéances. Rien n’est supprimé dans votre boîte mail.`,
-    label: 'Supprimer la discussion',
+    title: 'Mettre toute la discussion à la corbeille ?',
+    text: viaTrash
+      ? `Les ${c.messages.length} mail${c.messages.length > 1 ? 's' : ''} avec ${c.name} iront dans la Corbeille (Clarimail et Gmail). Vous pourrez les restaurer depuis l’onglet Corbeille jusqu’au prochain vidage.`
+      : `Les ${c.messages.length} mail${c.messages.length > 1 ? 's' : ''} avec ${c.name} seront retirés de Clarimail, avec leurs pièces jointes et échéances. Rien n’est supprimé dans votre boîte mail.`,
+    label: viaTrash ? 'Mettre à la corbeille' : 'Supprimer la discussion',
     run: () => runDelete({
       docFilter: (d) => d.contactId === c.id, table: 'contacts', id: c.id,
       localPred: (x) => x.id === c.id,
-      done: () => { select(null, null); notify(`Discussion avec ${c.name} supprimée de Clarimail`); },
+      gmailIds: c.messages.map((m) => m.providerId), trashItems: c.messages.map((m) => toTrashItem(c, m)),
+      done: () => { select(null, null); notify(viaTrash ? `Discussion avec ${c.name} mise à la corbeille` : `Discussion avec ${c.name} supprimée de Clarimail`); },
     }),
   });
   // ---- Téléchargement des pièces jointes
