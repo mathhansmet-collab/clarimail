@@ -73,6 +73,7 @@ function synchroniser() {
     const garder = liste_('GARDER');
     if (garder.length) GmailApp.search(`after:${depuis - 120} category:promotions {${garder.slice(-40).map((e) => `from:${e}`).join(' ')}}`, 0, 20).forEach((t) => threads.push(t));
     nettoyerSilence_();
+    autoCorbeille_();
     const msgs = [];
     threads.forEach((t) => t.getMessages().forEach((m) => {
       const ts = Math.floor(m.getDate().getTime() / 1000);
@@ -103,6 +104,40 @@ function synchroniser() {
     p.setProperty('ESSAIS', JSON.stringify(essais));
   } finally { lock.releaseLock(); }
   return traites;
+}
+
+// Suppression définitive (la corbeille de Gmail). Nécessite le service avancé « Gmail API ».
+function supprimerDefinitivement_(msgIds) {
+  for (let i = 0; i < msgIds.length; i += 500) {
+    const lot = msgIds.slice(i, i + 500);
+    if (!lot.length) continue;
+    if (typeof Gmail !== 'undefined') { Gmail.Users.Messages.batchDelete({ ids: lot }, 'me'); continue; }
+    const r = UrlFetchApp.fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/batchDelete', {
+      method: 'post', contentType: 'application/json', payload: JSON.stringify({ ids: lot }),
+      headers: { Authorization: `Bearer ${ScriptApp.getOAuthToken()}` }, muteHttpExceptions: true,
+    });
+    if (r.getResponseCode() >= 300) throw new Error('Suppression définitive impossible : ajoutez le service « Gmail API » au script (Services > + > Gmail API > Ajouter), puis redéployez.');
+  }
+}
+function viderCorbeille_() {
+  let n = 0; let lot;
+  do {
+    lot = GmailApp.getTrashThreads(0, 100);
+    const ids = []; lot.forEach((t) => t.getMessages().forEach((m) => ids.push(m.getId())));
+    if (ids.length) supprimerDefinitivement_(ids);
+    n += lot.length;
+  } while (lot.length === 100 && n < 2000);
+  props_().setProperty('CORBEILLE_TS', String(Date.now()));
+  return n;
+}
+// Vidage automatique de la corbeille une fois par semaine (si activé dans Clarimail)
+function autoCorbeille_() {
+  const p = props_();
+  if (p.getProperty('CORBEILLE_AUTO') === '0') return;
+  const last = Number(p.getProperty('CORBEILLE_TS') || 0);
+  if (!last) { p.setProperty('CORBEILLE_TS', String(Date.now())); return; } // premier passage : on compte une semaine à partir d'aujourd'hui
+  if (Date.now() - last < 7 * 24 * 3600 * 1000) return;
+  try { const n = viderCorbeille_(); Logger.log(`Corbeille vidée automatiquement (${n} fils).`); } catch (e) { Logger.log(e.message); p.setProperty('CORBEILLE_TS', String(Date.now() - 6 * 24 * 3600 * 1000)); }
 }
 
 // Expéditeurs « ne plus recevoir » : leurs nouveaux mails partent à la corbeille (vérifié toutes les 10 minutes)
@@ -204,7 +239,7 @@ function doPost(e) {
       return json_({ ok: true, nouveaux: synchroniser() });
     }
     const txt = (v, max) => String(v == null ? '' : v).slice(0, max);
-    if (/^spam|^signaler_spam$|^promo/.test(String(b.action || ''))) return json_(spam_(b));
+    if (/^spam|^signaler_spam$|^promo|^corbeille/.test(String(b.action || ''))) return json_(spam_(b));
     if (b.hook === 'clarimail-fichier' || b.action === 'fichier') return json_(recupererFichier_(txt(b.document_id, 60)));
     const action = txt(b.action, 20);
     if (action === 'envoyer') {
@@ -342,9 +377,31 @@ function spam_(b) {
       });
       return { ok: true, importes };
     }
+    case 'corbeille': {
+      const p = props_();
+      return { ok: true, spams: GmailApp.getTrashThreads(0, 60).map(resumeSpam_), auto: p.getProperty('CORBEILLE_AUTO') !== '0',
+        dernier: Number(p.getProperty('CORBEILLE_TS') || 0) || null };
+    }
+    case 'corbeille_auto': { props_().setProperty('CORBEILLE_AUTO', b.auto ? '1' : '0'); return { ok: true, auto: Boolean(b.auto) }; }
+    case 'corbeille_restaurer': {
+      let importes = 0;
+      ids.forEach((id) => {
+        const m = fil_(id); const t = m.getThread(); t.moveToInbox();
+        t.getMessages().slice(-3).forEach((x) => { try { if (!dejaImporte_(x.getId())) { traiterMail_(x); importes += 1; } } catch (e) { Logger.log('Restauration : ' + e.message); } });
+      });
+      return { ok: true, importes };
+    }
+    case 'corbeille_supprimer': {
+      const msgIds = [];
+      ids.forEach((id) => { try { fil_(id).getThread().getMessages().forEach((x) => msgIds.push(x.getId())); } catch (e) { /* déjà parti */ } });
+      supprimerDefinitivement_(msgIds);
+      return { ok: true };
+    }
+    case 'corbeille_vider': return { ok: true, supprimes: viderCorbeille_() };
+    case 'corbeille_lire':
     case 'promo_supprimer':
     case 'promo_lire':
-      return spam_(Object.assign({}, b, { action: b.action.replace('promo_', 'spam_') }));
+      return spam_(Object.assign({}, b, { action: b.action.replace(/^(promo|corbeille)_/, 'spam_') }));
     case 'spam_lire': {
       const m = fil_(ids[0]); const f = parseAdresse_(m.getFrom());
       try { if (m.isUnread()) m.markRead(); } catch (e) { /* lecture seule */ }
