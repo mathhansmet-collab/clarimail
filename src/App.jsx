@@ -4,7 +4,7 @@ import {
   PanelRightClose, PanelRightOpen, Menu, Receipt, FileSignature, FileSpreadsheet, LayoutGrid, List,
   MessageSquare, CheckCircle2, Plus, ArrowUpRight, Inbox, Image as ImageIcon, History, Loader2,
   Settings, LogOut, AlertTriangle, Database, ExternalLink,
-  ListChecks, Circle, Download, ArrowUpDown, ChevronDown, Trash2, MoreHorizontal, Reply, Copy, Moon, Sun, Monitor, LayoutList, Rows3, SquarePen, ShieldAlert, ShieldCheck, Forward, Phone, Globe, MapPin, Tag, BellOff, Undo2, Folder, FolderOpen, ChevronRight, LogIn,
+  ListChecks, Circle, Download, ArrowUpDown, ChevronDown, Trash2, MoreHorizontal, Reply, Copy, Moon, Sun, Monitor, LayoutList, Rows3, SquarePen, ShieldAlert, ShieldCheck, Forward, Phone, Globe, MapPin, Link2, Tag, BellOff, Undo2, Folder, FolderOpen, ChevronRight, LogIn,
 } from 'lucide-react';
 import { createClient } from '@supabase/supabase-js';
 
@@ -737,16 +737,18 @@ const URL_SRC = String.raw`(?:https?:\/\/|www\.)[^\s<>"'\[\]]+[^\s<>"'\[\]().,;:
 const LINK_RE = new RegExp(String.raw`[<\[(]\s*(${URL_SRC})\s*[>\])]|(${URL_SRC})|([\w.+-]+@[\w-]+(?:\.[\w-]+)+)|((?<![\d\w])(?:\+33\s?|0)[1-9](?:[\s.]?\d{2}){4}(?!\d))`, 'gi');
 const hrefOf = (u) => (/^www\./i.test(u) ? `https://${u}` : u);
 const shortUrl = (u) => {
-  try { const x = new URL(hrefOf(u)); const p = x.pathname.length > 1 ? x.pathname : ''; const s = x.hostname.replace(/^www\./, '') + p; return s.length > 38 ? `${s.slice(0, 36)}…` : s; } catch (e) { return u.length > 38 ? `${u.slice(0, 36)}…` : u; }
+  try { const x = new URL(hrefOf(u)); const p = x.pathname.length > 1 ? x.pathname.replace(/\/$/, '') : ''; const s = x.hostname.replace(/^www\./, '') + p; return s.length > 48 ? `${s.slice(0, 46)}…` : s; } catch (e) { return u.length > 48 ? `${u.slice(0, 46)}…` : u; }
 };
 const stop = (e) => e.stopPropagation();
 function LinkedLine({ line, mine, active }) {
   const out = []; let last = 0; let k = 0; let m;
-  const cls = mine ? 'font-medium text-white underline decoration-blue-200 underline-offset-2 hover:decoration-white' : 'font-medium text-blue-600 underline decoration-blue-300 underline-offset-2 hover:decoration-blue-600';
-  const btn = mine ? 'my-1 inline-flex items-center gap-1.5 rounded-lg bg-white px-3 py-1.5 text-sm font-semibold text-blue-700 no-underline shadow-sm hover:bg-blue-50' : 'my-1 inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-sm font-semibold text-white no-underline shadow-sm hover:bg-blue-700';
-  const a = (href, label, title, extra) => (active
-    ? <a key={k++} href={href} target={/^(tel|mailto):/.test(href) ? undefined : '_blank'} rel="noopener noreferrer" title={title} onClick={stop} onKeyDown={stop} className={extra || `${cls} break-all`}>{label}</a>
-    : <span key={k++} title={title} className={mine ? 'underline' : 'text-zinc-500 underline decoration-dotted'}>{label}</span>);
+  const m2 = mine ? ' cm-mine' : '';
+  const a = (href, label, title, isBtn) => {
+    const Ico = /^tel:/.test(href) ? Phone : /^mailto:/.test(href) ? Mail : isBtn ? ExternalLink : Link2;
+    return active
+      ? <a key={k++} href={href} target={/^(tel|mailto):/.test(href) ? undefined : '_blank'} rel="noopener noreferrer" title={title} onClick={stop} onKeyDown={stop} className={`cm-link${isBtn ? ' cm-btn' : ''}${m2}`}>{!isBtn && <Ico aria-hidden="true" />}<span className="cm-t">{label}</span>{isBtn && <Ico aria-hidden="true" />}</a>
+      : <span key={k++} title={title} className="cm-off">{label}</span>;
+  };
   LINK_RE.lastIndex = 0;
   while ((m = LINK_RE.exec(line))) {
     let before = line.slice(last, m.index);
@@ -757,7 +759,7 @@ function LinkedLine({ line, mine, active }) {
         before = before.slice(0, before.length - lab[0].length);
         if (before) out.push(<React.Fragment key={k++}>{before}</React.Fragment>);
         const alone = !before.trim() && !line.slice(m.index + m[0].length).trim() && lbl.length <= 45;
-        out.push(a(hrefOf(url), alone ? <>{lbl}<ExternalLink className="h-3.5 w-3.5" /></> : lbl, url, alone ? btn : undefined));
+        out.push(a(hrefOf(url), lbl, url, alone));
       } else {
         if (before) out.push(<React.Fragment key={k++}>{before}</React.Fragment>);
         out.push(a(hrefOf(url), shortUrl(url), url));
