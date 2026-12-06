@@ -5,10 +5,14 @@ cat in.css dark.css > in-all.css
 npx tailwindcss -c tailwind.config.js -i in-all.css -o out.css --minify 2>/dev/null
 npx esbuild main.jsx --bundle --minify --charset=ascii --jsx=automatic --define:process.env.NODE_ENV=\"production\" --outfile=out.js --log-level=warning
 python3 - <<'PY'
+import os, json
 css=open('out.css').read(); js=open('out.js').read().replace('</script','<\\/script')
+dflt=''
+if os.environ.get('CLARIMAIL_URL') and os.environ.get('CLARIMAIL_KEY'):
+    dflt='<script>window.__CLARIMAIL_DEFAULT__='+json.dumps({'url':os.environ['CLARIMAIL_URL'],'key':os.environ['CLARIMAIL_KEY']})+'</script>'
 open('../index.html','w').write(f'''<!DOCTYPE html>
-<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Clarimail</title>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Clarimail</title>{dflt}
 <script>try{{var t=localStorage.getItem("clarimail-theme")||"auto";if(t==="dark"||(t==="auto"&&matchMedia("(prefers-color-scheme: dark)").matches))document.documentElement.classList.add("dark")}}catch(e){{}}</script>
 <meta name="theme-color" content="#18181b">
 <link rel="manifest" href="manifest.json">

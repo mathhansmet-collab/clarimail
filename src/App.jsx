@@ -4,7 +4,7 @@ import {
   PanelRightClose, PanelRightOpen, Menu, Receipt, FileSignature, FileSpreadsheet, LayoutGrid, List,
   MessageSquare, CheckCircle2, Plus, ArrowUpRight, Inbox, Image as ImageIcon, History, Loader2,
   Settings, LogOut, AlertTriangle, Database, ExternalLink,
-  ListChecks, Circle, Download, ArrowUpDown, ChevronDown, Trash2, MoreHorizontal, Reply, Copy, Moon, Sun, Monitor, LayoutList, Rows3, SquarePen, ShieldAlert, ShieldCheck, Forward, Phone, Globe, MapPin, Tag, BellOff, Undo2, Folder, FolderOpen, ChevronRight,
+  ListChecks, Circle, Download, ArrowUpDown, ChevronDown, Trash2, MoreHorizontal, Reply, Copy, Moon, Sun, Monitor, LayoutList, Rows3, SquarePen, ShieldAlert, ShieldCheck, Forward, Phone, Globe, MapPin, Tag, BellOff, Undo2, Folder, FolderOpen, ChevronRight, LogIn,
 } from 'lucide-react';
 import { createClient } from '@supabase/supabase-js';
 
@@ -491,7 +491,7 @@ function loadSeen(demo) {
 const isNew = (c) => { const l = lastMsg(c); const self = [ME.gmail, ME.outlook].filter(Boolean).map((x) => x.toLowerCase()).includes(String(c.email).toLowerCase()); return (l.from === 'them' || self) && (!SEEN[c.id] || new Date(l.date) > new Date(SEEN[c.id])); };
 const markSeen = (c) => { if (c) { SEEN[c.id] = lastMsg(c).date; saveSeen(); } };
 
-function Sidebar({ tab, setTab, counts, accounts, scan, onScan, onAdd, onClose, live, onSettings, onLogout, theme, onTheme, onCompose }) {
+function Sidebar({ tab, setTab, counts, accounts, scan, onScan, onAdd, onClose, live, onConnect, onSettings, onLogout, theme, onTheme, onCompose }) {
   const dark = theme === 'dark' || (theme === 'auto' && systemDark());
   const nav = [
     { id: 'contacts', label: 'Contacts & Discussions', icon: Users, count: counts.threads, alert: counts.unread, hint: 'fils actifs' },
@@ -532,16 +532,26 @@ function Sidebar({ tab, setTab, counts, accounts, scan, onScan, onAdd, onClose, 
       <div className="mt-auto p-3">
         <div className="mb-2 px-1 text-xs font-medium text-zinc-500">Messageries connectées</div>
         <div className="space-y-1.5">
+          {!live && (
+            <button onClick={onConnect} className="flex w-full items-center gap-2.5 rounded-lg border border-blue-300 bg-blue-50 p-2.5 text-left hover:border-blue-400">
+              <span className="grid h-7 w-7 shrink-0 place-items-center rounded-md bg-blue-600 text-white"><LogIn className="h-3.5 w-3.5" /></span>
+              <span className="min-w-0 flex-1 leading-tight"><span className="block text-sm font-semibold text-zinc-900">Se connecter</span><span className="block truncate text-xs text-zinc-500">Voir vos vrais mails Gmail et Outlook</span></span>
+            </button>
+          )}
           {accounts.map((a) => (
-            <div key={a.address} className="flex items-center gap-2.5 rounded-lg border border-zinc-200 bg-white p-2.5">
+            <div key={a.address} role={live ? undefined : 'button'} tabIndex={live ? undefined : 0} onClick={live ? undefined : onConnect} onKeyDown={live ? undefined : (e) => { if (e.key === 'Enter') onConnect(); }}
+              title={live ? a.address : 'Compte de démonstration : connectez-vous pour voir vos vrais mails'}
+              className={`flex items-center gap-2.5 rounded-lg border border-zinc-200 bg-white p-2.5 ${live ? '' : 'cursor-pointer opacity-80 hover:border-zinc-300 hover:opacity-100'}`}>
               <span className={`grid h-7 w-7 shrink-0 place-items-center rounded-md text-white ${a.color}`}><Mail className="h-3.5 w-3.5" /></span>
               <div className="min-w-0 flex-1 leading-tight">
                 <div className="flex items-center gap-1.5">
                   <span className="text-sm font-medium text-zinc-900">{a.label}</span>
                   {scan.running && scan.current === a.address ? (
                     <span className="inline-flex items-center gap-1 text-xs text-zinc-500"><Loader2 className="h-3 w-3 animate-spin" />Scan…</span>
-                  ) : (
+                  ) : live ? (
                     <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-1.5 text-xs font-medium text-emerald-700"><span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />Synchronisé</span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-1.5 text-xs font-medium text-amber-700">Démo</span>
                   )}
                 </div>
                 <div className="mt-0.5 truncate text-xs text-zinc-500" title={a.address}>{a.address}</div>
@@ -566,7 +576,7 @@ function Sidebar({ tab, setTab, counts, accounts, scan, onScan, onAdd, onClose, 
         <div className="mt-2 px-1 text-xs text-zinc-400">{scan.last}</div>
         <div className="mt-2 flex items-center gap-1 border-t border-zinc-200 pt-2">
           <button onClick={onSettings} className="inline-flex h-8 flex-1 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-zinc-600 hover:bg-zinc-200 hover:text-zinc-900">
-            {live ? <Database className="h-3.5 w-3.5" /> : <Settings className="h-3.5 w-3.5" />}{live ? 'Réglages' : 'Connecter Supabase'}
+            {live ? <Database className="h-3.5 w-3.5" /> : <Settings className="h-3.5 w-3.5" />}{live ? 'Réglages' : DEFAULT_CONFIG ? 'Réglages avancés' : 'Connecter Supabase'}
           </button>
           {live && <button onClick={onLogout} title="Se déconnecter" aria-label="Se déconnecter" className="grid h-8 w-8 place-items-center rounded-md text-zinc-500 hover:bg-zinc-200 hover:text-zinc-900"><LogOut className="h-3.5 w-3.5" /></button>}
         </div>
@@ -919,7 +929,7 @@ function CategoryTile({ k, list, active, onClick }) {
   const last = list.length ? list.reduce((a, b) => (lastMsg(a).date > lastMsg(b).date ? a : b)) : null;
   return (
     <button onClick={onClick} aria-pressed={active} title={last ? `Dernier : ${last.name}` : 'Aucun fil'}
-      className={`min-w-0 rounded-lg border p-2 text-left transition-colors ${active ? 'border-zinc-900 bg-zinc-900 text-white' : `border-zinc-200 bg-white hover:border-zinc-300 ${list.length ? '' : 'opacity-50'}`}`}>
+      className={`min-w-[6.5rem] shrink-0 rounded-lg border p-2 text-left sm:min-w-0 sm:shrink transition-colors ${active ? 'border-zinc-900 bg-zinc-900 text-white' : `border-zinc-200 bg-white hover:border-zinc-300 ${list.length ? '' : 'opacity-50'}`}`}>
       <div className="flex items-center gap-1.5"><span className={`h-2 w-2 shrink-0 rounded-full ${catDot(k)}`} /><span className={`truncate text-xs font-medium ${active ? 'text-white' : 'text-zinc-600'}`}>{k}</span></div>
       <div className="mt-1 flex items-baseline gap-1.5">
         <span className={`text-lg font-semibold leading-none tabular-nums ${active ? 'text-white' : 'text-zinc-900'}`}>{list.length}</span>
@@ -959,7 +969,7 @@ function ContactsView({ list, query, selected, highlight, activeMsg, onSelect, o
               <button onClick={() => setGrouped(false)} aria-pressed={!grouped} title="Liste chronologique" className={`grid h-7 w-7 place-items-center rounded-md ${!grouped ? 'bg-zinc-900 text-white' : 'text-zinc-500 hover:text-zinc-900'}`}><LayoutList className="h-4 w-4" /></button>
             </div>
           </div>
-          <div className="mt-3 grid grid-cols-3 gap-1.5">
+          <div className="-mx-4 mt-3 flex gap-1.5 overflow-x-auto px-4 pb-1 sm:mx-0 sm:grid sm:grid-cols-3 sm:overflow-visible sm:px-0 sm:pb-0">
             {keys.map((k) => <CategoryTile key={k} k={k} list={byCat(k, searched)} active={cat === k} onClick={() => setCat(cat === k ? 'Tous' : k)} />)}
           </div>
           <div className="mt-2 flex flex-wrap items-center gap-1.5">
@@ -967,7 +977,7 @@ function ContactsView({ list, query, selected, highlight, activeMsg, onSelect, o
             {cat !== 'Tous' && <button onClick={() => setCat('Tous')} className="inline-flex h-8 items-center gap-1 rounded-full px-2.5 text-sm font-medium text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"><X className="h-3.5 w-3.5" />Toutes les catégories</button>}
           </div>
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-6">
+        <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-24 md:pb-6">
           {showGroups ? keys.map((k) => {
             const items = byCat(k, filtered);
             if (!items.length) return null;
@@ -2410,8 +2420,19 @@ function Assistant({ onOpen, onClose, overlay, ai }) {
    Connexion à Supabase
    ========================================================================= */
 const CONFIG_KEY = 'clarimail-config';
-const readConfig = () => { try { return JSON.parse(localStorage.getItem(CONFIG_KEY)) || null; } catch (e) { return null; } };
-const writeConfig = (c) => { try { if (c) localStorage.setItem(CONFIG_KEY, JSON.stringify(c)); else localStorage.removeItem(CONFIG_KEY); } catch (e) { /* stockage indisponible */ } };
+// Projet Supabase intégré à la version publiée (adresse et clé publique, sans danger) : sur un nouvel appareil, il suffit de se connecter
+const DEFAULT_CONFIG = (typeof window !== 'undefined' && window.__CLARIMAIL_DEFAULT__ && window.__CLARIMAIL_DEFAULT__.url) ? window.__CLARIMAIL_DEFAULT__ : null;
+const DEMO_KEY = 'clarimail-demo';
+const readConfig = () => {
+  try {
+    const c = JSON.parse(localStorage.getItem(CONFIG_KEY));
+    if (c) return c;
+    if (DEFAULT_CONFIG && localStorage.getItem(DEMO_KEY) !== '1') return { url: DEFAULT_CONFIG.url, key: DEFAULT_CONFIG.key, name: '', gmail: '', outlook: '', n8n: '' };
+    return null;
+  } catch (e) { return null; }
+};
+const writeConfig = (c) => { try { if (c) { localStorage.setItem(CONFIG_KEY, JSON.stringify(c)); localStorage.removeItem(DEMO_KEY); } else { localStorage.removeItem(CONFIG_KEY); if (DEFAULT_CONFIG) localStorage.setItem(DEMO_KEY, '1'); } } catch (e) { /* stockage indisponible */ } };
+const SYNC_FIELDS = ['name', 'gmail', 'outlook', 'n8n'];
 let client = null; let clientKey = '';
 const getClient = (cfg) => {
   if (!client || clientKey !== cfg.url + cfg.key) { client = createClient(cfg.url, cfg.key); clientKey = cfg.url + cfg.key; }
@@ -2563,11 +2584,11 @@ function LoginScreen({ config, onSettings, onDemo }) {
     if (error) setErr(error.message === 'Invalid login credentials' ? 'E-mail ou mot de passe incorrect.' : /fetch|network/i.test(error.message) ? 'Supabase est injoignable depuis cette page. Vérifiez l’URL du projet ; sur claude.ai, utilisez plutôt la version hébergée sur GitHub Pages.' : error.message);
   };
   return (
-    <div className="grid min-h-screen place-items-center bg-zinc-50 p-4 font-sans text-zinc-900 antialiased">
+    <div className="grid min-h-dvh place-items-center bg-zinc-50 p-4 font-sans text-zinc-900 antialiased" style={{ paddingTop: 'max(1rem, env(safe-area-inset-top))', paddingBottom: 'max(1rem, env(safe-area-inset-bottom))' }}>
       <form onSubmit={submit} className="w-full max-w-sm rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm">
         <div className="flex items-center gap-2.5"><Logo /><div className="text-lg font-semibold">Clarimail</div></div>
         <h1 className="mt-5 text-xl font-semibold tracking-tight">Connexion</h1>
-        <p className="mt-1 text-sm text-zinc-500">Utilisez le compte créé dans Supabase &gt; Authentication &gt; Users.</p>
+        <p className="mt-1 text-sm text-zinc-500">{DEFAULT_CONFIG ? 'Connectez-vous avec votre compte Clarimail : vos mails, réglages et service sont retrouvés automatiquement, sur ordinateur comme sur téléphone.' : 'Utilisez le compte créé dans Supabase > Authentication > Users.'}</p>
         <label htmlFor="login-email" className="mt-4 block text-sm font-medium text-zinc-700">E-mail</label>
         <input id="login-email" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="username" className="mt-1 h-10 w-full rounded-lg border border-zinc-200 px-3 text-base outline-none focus:border-zinc-400 focus:ring-2 focus:ring-zinc-200 sm:text-sm" />
         <label htmlFor="login-pass" className="mt-3 block text-sm font-medium text-zinc-700">Mot de passe</label>
@@ -2575,7 +2596,7 @@ function LoginScreen({ config, onSettings, onDemo }) {
         {err && <p className="mt-3 flex gap-2 rounded-lg bg-red-50 p-2.5 text-sm text-red-700"><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />{err}</p>}
         <button type="submit" disabled={busy} className="mt-5 inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-zinc-900 text-sm font-medium text-white hover:bg-zinc-800 disabled:opacity-60">{busy && <Loader2 className="h-4 w-4 animate-spin" />}Se connecter</button>
         <div className="mt-4 flex justify-between text-sm">
-          <button type="button" onClick={onSettings} className="text-zinc-600 hover:text-zinc-900 hover:underline">Modifier la connexion</button>
+          <button type="button" onClick={onSettings} className="text-zinc-600 hover:text-zinc-900 hover:underline">{DEFAULT_CONFIG ? 'Réglages avancés' : 'Modifier la connexion'}</button>
           <button type="button" onClick={onDemo} className="text-zinc-600 hover:text-zinc-900 hover:underline">Voir la démo</button>
         </div>
       </form>
@@ -2665,6 +2686,23 @@ export default function Clarimail() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [config ? `${config.url}|${config.key}` : '']);
   useEffect(() => { if (config) Object.assign(ME, { name: config.name || 'Moi', gmail: config.gmail || '', outlook: config.outlook || '' }); }, [config]);
+  // Réglages partagés entre appareils : rangés dans le compte (métadonnées Supabase)
+  const syncedRef = useRef(false);
+  useEffect(() => {
+    if (!config || !session) { syncedRef.current = false; return; }
+    const meta = (session.user && session.user.user_metadata && session.user.user_metadata.clarimail) || {};
+    if (!syncedRef.current) {
+      syncedRef.current = true;
+      const merged = { ...config };
+      let changed = false;
+      SYNC_FIELDS.forEach((k) => { if (!merged[k] && meta[k]) { merged[k] = meta[k]; changed = true; } });
+      if (changed) { writeConfig(merged); setConfig(merged); return; }
+    }
+    const toPush = {};
+    SYNC_FIELDS.forEach((k) => { if (config[k] && config[k] !== meta[k]) toPush[k] = config[k]; });
+    if (Object.keys(toPush).length) getClient(config).auth.updateUser({ data: { clarimail: { ...meta, ...toPush } } }).catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session && session.user && session.user.id, config && config.n8n, config && config.name, config && config.gmail, config && config.outlook]);
 
   const load = async (silent) => {
     if (!config) return;
@@ -2782,6 +2820,12 @@ export default function Clarimail() {
   const goDemo = async () => {
     if (config) { try { await getClient(config).auth.signOut(); } catch (e) { /* déjà déconnecté */ } }
     writeConfig(null); setSettings(false); setConfig(null);
+  };
+  // Depuis la démo : aller à l'écran de connexion (projet intégré) ou aux réglages
+  const goConnect = () => {
+    setNav(false);
+    if (DEFAULT_CONFIG) { try { localStorage.removeItem(DEMO_KEY); } catch (e) { /* stockage indisponible */ } setAuthReady(false); setSession(null); setConfig(readConfig()); }
+    else setSettings(true);
   };
   const logout = async () => { await getClient(config).auth.signOut(); setSession(null); };
 
@@ -3088,24 +3132,24 @@ export default function Clarimail() {
   const sidebar = (
     <Sidebar tab={tab} setTab={goTab} counts={counts} accounts={accounts}
       scan={scan} onScan={runScan} onAdd={() => { setAdding(true); setNav(false); }} onClose={nav ? () => setNav(false) : null}
-      live={live} onSettings={() => { setSettings(true); setNav(false); }} onLogout={logout} theme={theme} onTheme={cycleTheme} onCompose={() => openCompose()} />
+      live={live} onConnect={goConnect} onSettings={() => { setSettings(true); setNav(false); }} onLogout={logout} theme={theme} onTheme={cycleTheme} onCompose={() => openCompose()} />
   );
 
   return (
-    <div className="flex h-screen w-full overflow-hidden bg-white font-sans text-zinc-900 antialiased">
+    <div className="flex h-dvh w-full overflow-hidden bg-white font-sans text-zinc-900 antialiased" style={{ paddingTop: 'env(safe-area-inset-top)', paddingLeft: 'env(safe-area-inset-left)', paddingRight: 'env(safe-area-inset-right)' }}>
       <div className="hidden md:block">{sidebar}</div>
       {nav && (
         <div className="fixed inset-0 z-40 md:hidden" onClick={() => setNav(false)}>
           <div className="absolute inset-0 bg-black bg-opacity-30" />
-          <div className="relative h-full w-60" onClick={(e) => e.stopPropagation()}>{sidebar}</div>
+          <div className="relative h-full w-72 max-w-[85vw]" style={{ paddingTop: 'env(safe-area-inset-top)', paddingBottom: 'env(safe-area-inset-bottom)' }} onClick={(e) => e.stopPropagation()}>{sidebar}</div>
         </div>
       )}
 
       <main className="flex min-w-0 flex-1 flex-col">
         {!config && (
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-900">
-            <span><b className="font-semibold">Mode démo</b> : données fictives.</span>
-            <button onClick={() => setSettings(true)} className="font-medium underline underline-offset-2 hover:text-amber-700">Connecter ma base Supabase</button>
+            <span className="min-w-0 flex-1"><b className="font-semibold">Mode démo</b> : données fictives.</span>
+            <button onClick={goConnect} className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-zinc-900 px-3 text-sm font-medium text-white hover:bg-zinc-800">{DEFAULT_CONFIG ? 'Se connecter' : 'Connecter ma base Supabase'}</button>
           </div>
         )}
         {loadError && (
@@ -3114,7 +3158,7 @@ export default function Clarimail() {
             <button onClick={() => load()} className="font-medium underline underline-offset-2">Réessayer</button>
           </div>
         )}
-        <header className="flex shrink-0 flex-wrap items-center gap-2 border-b border-zinc-200 px-3 py-2.5 sm:px-4">
+        <header className={`${tab === 'contacts' && selected ? 'hidden md:flex' : 'flex'} shrink-0 flex-wrap items-center gap-2 border-b border-zinc-200 px-3 py-2.5 sm:px-4`}>
           <button onClick={() => setNav(true)} className="rounded-md p-1.5 text-zinc-500 hover:bg-zinc-100 md:hidden" aria-label="Ouvrir le menu"><Menu className="h-5 w-5" /></button>
           <label className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-lg border border-zinc-200 bg-zinc-50 px-3 focus-within:border-zinc-300 focus-within:bg-white focus-within:ring-2 focus-within:ring-zinc-100" style={{ minWidth: 160 }}>
             <Search className="h-4 w-4 shrink-0 text-zinc-400" />
@@ -3154,6 +3198,27 @@ export default function Clarimail() {
                 ? <SpamView key="spam" api={spamApi} query={query} onCount={setSpamCount} onNotify={notify} onConfirm={(c) => setConfirm({ ...c, run: async () => { setConfirm((x) => x && { ...x, busy: true }); try { await c.run(); } catch (e) { notify(`Action impossible : ${(e && e.message) || e}`); } setConfirm(null); } })} />
                 : <TodoView list={todos} query={query} onToggle={toggleAction} onOpen={openMessage} />}
         </div>
+
+        {/* Téléphone : barre d'onglets en bas + bouton « écrire » */}
+        {!(tab === 'contacts' && selected) && (
+          <>
+            <button onClick={() => openCompose()} aria-label="Nouveau message" className="fixed right-4 z-30 grid h-14 w-14 place-items-center rounded-2xl bg-blue-600 text-white shadow-lg hover:bg-blue-700 md:hidden" style={{ bottom: 'calc(4.25rem + env(safe-area-inset-bottom))' }}>
+              <SquarePen className="h-6 w-6" />
+            </button>
+            <nav aria-label="Navigation principale" className="flex shrink-0 border-t border-zinc-200 bg-white md:hidden" style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}>
+              {[['contacts', Users, 'Discussions', counts.unread, true], ['sent', Send, 'Envoyés', 0], ['docs', FileText, 'Documents', 0], ['todo', ListChecks, 'À faire', counts.urgent, true]].map(([id, Icon, label, badge, blue]) => (
+                <button key={id} onClick={() => goTab(id)} aria-current={tab === id ? 'page' : undefined} className={`relative flex flex-1 flex-col items-center gap-0.5 pb-1.5 pt-2 text-[11px] font-medium ${tab === id ? 'text-blue-600' : 'text-zinc-500'}`}>
+                  <Icon className="h-[22px] w-[22px]" />{label}
+                  {badge > 0 && <span className={`absolute left-1/2 top-1 ml-2 min-w-[1.1rem] rounded-full px-1 text-center text-[10px] font-bold leading-4 text-white ${blue ? 'bg-blue-600' : 'bg-zinc-500'}`}>{badge}</span>}
+                </button>
+              ))}
+              <button onClick={() => setNav(true)} className={`relative flex flex-1 flex-col items-center gap-0.5 pb-1.5 pt-2 text-[11px] font-medium ${['promo', 'spam', 'trash'].includes(tab) ? 'text-blue-600' : 'text-zinc-500'}`}>
+                <Menu className="h-[22px] w-[22px]" />Plus
+                {(counts.promo || 0) > 0 && <span className="absolute left-1/2 top-1 ml-2 min-w-[1.1rem] rounded-full bg-zinc-500 px-1 text-center text-[10px] font-bold leading-4 text-white">{counts.promo}</span>}
+              </button>
+            </nav>
+          </>
+        )}
       </main>
 
       {side && wide && (
