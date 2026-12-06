@@ -2629,6 +2629,7 @@ const MicrosoftLogo = () => (
   <svg viewBox="0 0 23 23" className="h-5 w-5" aria-hidden="true"><path fill="#f35325" d="M1 1h10v10H1z" /><path fill="#81bc06" d="M12 1h10v10H12z" /><path fill="#05a6f0" d="M1 12h10v10H1z" /><path fill="#ffba08" d="M12 12h10v10H12z" /></svg>
 );
 const WEBMAILS = {
+  outlook: { name: 'Outlook', domain: 'outlook.fr', color: '#0078d4', url: 'https://outlook.live.com/mail/', logo: true },
   orange: { name: 'Orange', domain: 'orange.fr', color: '#ff7900', url: 'https://messagerie.orange.fr/' },
   gmx: { name: 'GMX', domain: 'gmx.fr', color: '#1c449b', url: 'https://www.gmx.fr/' },
 };
@@ -2685,12 +2686,9 @@ function LoginScreen({ config, onSettings, onDemo }) {
           <button type="button" onClick={() => oauth('google', 'Google')} disabled={Boolean(busy)} className={`${big} border-zinc-300 bg-white text-zinc-900 hover:bg-zinc-50`}>
             {busy === 'google' ? <Loader2 className="h-5 w-5 animate-spin" /> : <GoogleG />}Continuer avec Google (Gmail)
           </button>
-          <button type="button" onClick={() => oauth('azure', 'Microsoft')} disabled={Boolean(busy)} className={`${big} border-zinc-300 bg-white text-zinc-900 hover:bg-zinc-50`}>
-            {busy === 'azure' ? <Loader2 className="h-5 w-5 animate-spin" /> : <MicrosoftLogo />}Continuer avec Microsoft (Outlook)
-          </button>
           {Object.entries(WEBMAILS).map(([id, w]) => (
             <button key={id} type="button" aria-expanded={magic === id} onClick={() => { setMagic(magic === id ? null : id); setWithPassword(false); setSent(''); setErr(''); setInfo(''); }} disabled={busy === 'magic'} className={`${big} ${magic === id ? 'border-zinc-900 ring-1 ring-zinc-900' : 'border-zinc-300'} bg-white text-zinc-900 hover:bg-zinc-50`}>
-              <span className="grid h-6 w-6 place-items-center rounded-md text-white" style={{ background: w.color }}><Mail className="h-3.5 w-3.5" /></span>Continuer avec {w.name}
+              {w.logo ? <MicrosoftLogo /> : <span className="grid h-6 w-6 place-items-center rounded-md text-white" style={{ background: w.color }}><Mail className="h-3.5 w-3.5" /></span>}Continuer avec {w.logo ? 'Microsoft (Outlook)' : w.name}
             </button>
           ))}
           {!withPassword && (
