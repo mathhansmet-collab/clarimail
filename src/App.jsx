@@ -2628,6 +2628,10 @@ const GoogleG = () => (
 const MicrosoftLogo = () => (
   <svg viewBox="0 0 23 23" className="h-5 w-5" aria-hidden="true"><path fill="#f35325" d="M1 1h10v10H1z" /><path fill="#81bc06" d="M12 1h10v10H12z" /><path fill="#05a6f0" d="M1 12h10v10H1z" /><path fill="#ffba08" d="M12 12h10v10H12z" /></svg>
 );
+const WEBMAILS = {
+  orange: { name: 'Orange', domain: 'orange.fr', color: '#ff7900', url: 'https://messagerie.orange.fr/' },
+  gmx: { name: 'GMX', domain: 'gmx.fr', color: '#1c449b', url: 'https://www.gmx.fr/' },
+};
 function LoginScreen({ config, onSettings, onDemo }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -2635,9 +2639,22 @@ function LoginScreen({ config, onSettings, onDemo }) {
   const [err, setErr] = useState('');
   const [info, setInfo] = useState('');
   const [withPassword, setWithPassword] = useState(false);
+  const [magic, setMagic] = useState(null); // 'orange' | 'gmx' : connexion par lien reçu dans la messagerie
+  const [sent, setSent] = useState('');
+  const sendMagic = async (e) => {
+    e.preventDefault();
+    const adr = email.trim();
+    if (!/^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i.test(adr)) { setErr('Adresse e-mail incomplète.'); return; }
+    setBusy('magic'); setErr(''); setInfo(''); setSent('');
+    const { error } = await getClient(config).auth.signInWithOtp({ email: adr, options: { shouldCreateUser: false, emailRedirectTo: appUrl() } });
+    setBusy('');
+    if (!error) { setSent(adr); return; }
+    setErr(/signup|not allowed|not found/i.test(error.message) ? `Aucun compte Clarimail n’utilise ${adr}. Utilisez l’adresse avec laquelle votre compte a été créé.`
+      : /rate|limit|seconds/i.test(error.message) ? 'Trop de demandes d’affilée : patientez une minute avant de redemander un lien.' : error.message);
+  };
   const oauth = async (provider, label) => {
     setBusy(provider); setErr(''); setInfo('');
-    const { error } = await getClient(config).auth.signInWithOAuth({ provider, options: { redirectTo: appUrl(), queryParams: provider === 'google' ? { prompt: 'select_account' } : { prompt: 'select_account' } } });
+    const { error } = await getClient(config).auth.signInWithOAuth({ provider, options: { redirectTo: appUrl(), scopes: provider === 'azure' ? 'email' : undefined, queryParams: { prompt: 'select_account' } } });
     if (error) {
       setBusy('');
       setErr(/not enabled|unsupported provider/i.test(error.message) ? `La connexion avec ${label} n’est pas encore activée dans Supabase (voir le guide). En attendant, utilisez « Se connecter avec un mot de passe ».` : error.message);
@@ -2671,13 +2688,33 @@ function LoginScreen({ config, onSettings, onDemo }) {
           <button type="button" onClick={() => oauth('azure', 'Microsoft')} disabled={Boolean(busy)} className={`${big} border-zinc-300 bg-white text-zinc-900 hover:bg-zinc-50`}>
             {busy === 'azure' ? <Loader2 className="h-5 w-5 animate-spin" /> : <MicrosoftLogo />}Continuer avec Microsoft (Outlook)
           </button>
+          {Object.entries(WEBMAILS).map(([id, w]) => (
+            <button key={id} type="button" aria-expanded={magic === id} onClick={() => { setMagic(magic === id ? null : id); setWithPassword(false); setSent(''); setErr(''); setInfo(''); }} disabled={busy === 'magic'} className={`${big} ${magic === id ? 'border-zinc-900 ring-1 ring-zinc-900' : 'border-zinc-300'} bg-white text-zinc-900 hover:bg-zinc-50`}>
+              <span className="grid h-6 w-6 place-items-center rounded-md text-white" style={{ background: w.color }}><Mail className="h-3.5 w-3.5" /></span>Continuer avec {w.name}
+            </button>
+          ))}
           {!withPassword && (
-            <button type="button" onClick={() => setWithPassword(true)} disabled={Boolean(busy)} className={`${big} border-zinc-200 bg-zinc-50 text-zinc-700 hover:bg-zinc-100`}>
+            <button type="button" onClick={() => { setWithPassword(true); setMagic(null); setSent(''); }} disabled={Boolean(busy)} className={`${big} border-zinc-200 bg-zinc-50 text-zinc-700 hover:bg-zinc-100`}>
               <Mail className="h-5 w-5" />Autre : e-mail et mot de passe
             </button>
           )}
         </div>
 
+        {magic && !sent && (
+          <form onSubmit={sendMagic} className="mt-4 border-t border-zinc-200 pt-4">
+            <p className="text-sm text-zinc-600">{WEBMAILS[magic].name} ne propose pas de connexion directe : Clarimail vous envoie un <b>lien de connexion</b> dans votre messagerie {WEBMAILS[magic].name}. Il suffit de l’ouvrir.</p>
+            <label htmlFor="magic-email" className="mt-3 block text-sm font-medium text-zinc-700">Votre adresse {WEBMAILS[magic].name}</label>
+            <input id="magic-email" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" placeholder={`prenom.nom@${WEBMAILS[magic].domain}`} className="mt-1 h-11 w-full rounded-lg border border-zinc-200 px-3 text-base outline-none focus:border-zinc-400 focus:ring-2 focus:ring-zinc-200" />
+            <button type="submit" disabled={Boolean(busy)} className="mt-3 inline-flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-zinc-900 text-sm font-medium text-white hover:bg-zinc-800 disabled:opacity-60">{busy === 'magic' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}Recevoir mon lien de connexion</button>
+          </form>
+        )}
+        {magic && sent && (
+          <div className="mt-4 border-t border-zinc-200 pt-4">
+            <p className="flex gap-2 rounded-lg bg-emerald-50 p-2.5 text-sm text-emerald-700"><CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" /><span>Lien envoyé à <b>{sent}</b>. Ouvrez le mail de connexion reçu (expéditeur « Supabase Auth ») et touchez le lien, <b>sur cet appareil et dans ce navigateur</b>.</span></p>
+            <a href={WEBMAILS[magic].url} target="_blank" rel="noopener noreferrer" className="mt-3 inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl text-[15px] font-semibold text-white" style={{ background: WEBMAILS[magic].color }}>Ouvrir ma messagerie {WEBMAILS[magic].name}<ExternalLink className="h-4 w-4" /></a>
+            <button type="button" onClick={() => setSent('')} className="mt-2 w-full text-center text-sm text-zinc-600 hover:text-zinc-900 hover:underline">Rien reçu ? Renvoyer le lien</button>
+          </div>
+        )}
         {withPassword && (
           <form onSubmit={submit} className="mt-4 border-t border-zinc-200 pt-4">
             <label htmlFor="login-email" className="block text-sm font-medium text-zinc-700">E-mail</label>
