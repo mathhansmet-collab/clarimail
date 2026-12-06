@@ -4,7 +4,7 @@ import {
   PanelRightClose, PanelRightOpen, Menu, Receipt, FileSignature, FileSpreadsheet, LayoutGrid, List,
   MessageSquare, CheckCircle2, Plus, ArrowUpRight, Inbox, Image as ImageIcon, History, Loader2,
   Settings, LogOut, AlertTriangle, Database, ExternalLink,
-  ListChecks, Circle, Download, ArrowUpDown, ChevronDown, Trash2, MoreHorizontal, Reply, Copy, Moon, Sun, Monitor, LayoutList, Rows3, SquarePen, ShieldAlert, ShieldCheck, Forward, Phone, Globe, MapPin, Tag, BellOff, Undo2,
+  ListChecks, Circle, Download, ArrowUpDown, ChevronDown, Trash2, MoreHorizontal, Reply, Copy, Moon, Sun, Monitor, LayoutList, Rows3, SquarePen, ShieldAlert, ShieldCheck, Forward, Phone, Globe, MapPin, Tag, BellOff, Undo2, Folder, FolderOpen, ChevronRight,
 } from 'lucide-react';
 import { createClient } from '@supabase/supabase-js';
 
@@ -296,7 +296,7 @@ function retrieve(q) {
   }
   for (const d of DOCUMENTS) {
     const c = contactById(d.contactId) || { name: '', org: '' };
-    const s = score(norm(`${d.label} ${d.aiSummary} ${d.name} ${d.original || ''} ${d.supplier || ''} ${(d.lines || []).map((l) => l.join(' ')).join(' ')}`), norm(`${c.name} ${c.org} ${DOC_STYLE[d.type].singular}`));
+    const s = score(docHay(d), norm(`${c.name} ${c.org} ${d.folder || ''} ${DOC_STYLE[d.type].singular}`));
     if (s) docs.push({ d, s });
   }
   msgs.sort((a, b) => b.s - a.s || new Date(b.m.date) - new Date(a.m.date));
@@ -311,6 +311,7 @@ function answer(raw) {
     return { text: 'Bonjour ! Je peux retrouver une facture, filtrer vos documents par montant, résumer une discussion ou lister vos échéances.' };
 
   const contact = matchContact(q);
+  const fq = folderInQuery(q);
   const type = /\bdevis\b/.test(q) ? 'Devis' : /factur/.test(q) ? 'Factures' : /contrat/.test(q) ? 'Contrats' : /\brecus?\b|billet|justificatif/.test(q) ? 'Reçus' : /document|piece|fichier|pdf/.test(q) ? 'Tous' : null;
   const mi = MONTHS.findIndex((m) => q.includes(m));
   const month = mi >= 0 ? mi : /ce mois/.test(q) ? new Date().getMonth() : null;
@@ -346,10 +347,14 @@ function answer(raw) {
   }
 
   // 3) Documents (type, fournisseur, mois, montants)
-  if (type || min || max || (wantsSum && (contact || month !== null))) {
+  if (type || min || max || (wantsSum && (contact || fq || month !== null))) {
     const t = type || 'Factures';
     let list = DOCUMENTS.filter((d) => t === 'Tous' || d.type === t);
-    if (contact) list = list.filter((d) => d.contactId === contact.id);
+    if (fq) list = list.filter((d) => d.folderKey === fq.key);
+    else if (contact) list = list.filter((d) => d.contactId === contact.id);
+    // Mots restants de la question (ex. « assurance », « novembre 2026 ») : on garde les documents qui les contiennent, si possible
+    const rest = q.replace(/\b(quel(le)?s?|est|sont|ma|mon|mes|la|le|les|de|du|des|derniere?s?|recentes?|combien|total|factures?|devis|contrats?|recus?|documents?|pieces?|fichiers?|pdf|trouve|moi|liste|toutes?|tous|ai|je|paye|payes?|depense|plus|moins|que|qui|pour|chez|en|a|au|aux|et|d|l)\b/g, ' ').replace(/\d[\d\s.,]*/g, ' ').split(/\s+/).filter((w) => w.length > 2 && !(fq && fq.key.includes(w)) && !MONTHS.includes(w));
+    if (rest.length) { const narrowed = list.filter((d) => rest.every((w) => docHay(d).includes(w.length > 6 ? w.slice(0, 6) : w))); if (narrowed.length) list = narrowed; }
     if (month !== null) list = list.filter((d) => new Date(d.date).getMonth() === month);
     if (min) list = list.filter((d) => d.amount != null && d.amount > toNumber(min[1]));
     if (max) list = list.filter((d) => d.amount != null && d.amount < toNumber(max[1]));
@@ -358,7 +363,7 @@ function answer(raw) {
     const word = { Factures: 'facture', Devis: 'devis', Contrats: 'contrat', 'Reçus': 'reçu', Tous: 'document' }[t];
     const plural = (n) => (n > 1 && word !== 'devis' ? `${word}s` : word);
     const scope = [
-      contact ? de(contact.name) : '',
+      fq ? `du dossier ${fq.name}` : contact ? de(contact.name) : '',
       month !== null ? `en ${MONTH_LABEL[month]}` : '',
       min ? `de plus de ${eur(toNumber(min[1]))}` : '',
       max ? `de moins de ${eur(toNumber(max[1]))}` : '',
@@ -378,7 +383,7 @@ function answer(raw) {
       text: wantsSum
         ? `Total de ${withAmount.length} ${plural(withAmount.length)}${scope ? ` ${scope}` : ''} : **${eur(total)} TTC**.`
         : `J’ai trouvé **${list.length} ${plural(list.length)}**${scope ? ` ${scope}` : ''}${withAmount.length ? `, pour un total de ${eur(total)} TTC` : ''} :`,
-      bullets: list.map((d) => `${fmtDate(d.date, { day: 'numeric', month: 'short' })} — ${contactById(d.contactId).name} · ${d.label}${showAmount(d) ? ` : ${eur(d.amount)}` : ''}`),
+      bullets: list.slice(0, 12).map((d) => `${fmtDate(d.date, { day: 'numeric', month: 'short', year: 'numeric' })} — ${d.folder} · ${d.label}${d.number ? ` (n° ${d.number})` : ''}${showAmount(d) ? ` : ${eur(d.amount)}` : ''}`).concat(list.length > 12 ? [`… et ${list.length - 12} autres (voir Documents & Factures)`] : []),
       cards: list.slice(0, 4).map((d) => ({ kind: 'doc', id: d.id })),
     };
   }
@@ -1026,9 +1031,9 @@ const SORTS = { date: (a, b) => a.date.localeCompare(b.date), amount: (a, b) => 
 
 function toCsv(docs) {
   const cell = (v) => { const t = v == null ? '' : String(v); return /[";\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
-  const head = ['Date', 'Expéditeur', 'Fichier', 'Fichier d’origine', 'Type', 'Libellé', 'Numéro', 'Montant TTC', 'Devise'];
+  const head = ['Date', 'Dossier', 'Expéditeur', 'Fichier', 'Fichier d’origine', 'Type', 'Libellé', 'Numéro', 'Montant TTC', 'Devise'];
   const rows = docs.map((d) => [
-    fmtDate(d.date, { day: '2-digit', month: '2-digit', year: 'numeric' }), contactById(d.contactId).name, d.name, d.original || '', DOC_STYLE[d.type].singular, d.label,
+    fmtDate(d.date, { day: '2-digit', month: '2-digit', year: 'numeric' }), d.folder || '', contactById(d.contactId).name, d.name, d.original || '', DOC_STYLE[d.type].singular, d.label,
     d.number || '', showAmount(d) ? d.amount.toFixed(2).replace('.', ',') : '', d.currency || 'EUR',
   ]);
   return '\ufeff' + [head, ...rows].map((r) => r.map(cell).join(';')).join('\r\n');
@@ -1036,11 +1041,13 @@ function toCsv(docs) {
 
 function DocsView({ list, query, onPreview, onOpenThread, onNotify, onDownload, live, bulk, onFetchMissing }) {
   const [type, setType] = useState('Tous');
-  const [view, setView] = useState('grid');
+  const [view, setView] = useState('folders');
+  const [folder, setFolder] = useState(null);
   const [period, setPeriod] = useState('all');
   const [sort, setSort] = useState({ key: 'date', dir: -1 });
   const q = norm(query);
-  const searched = list.filter((d) => inPeriod(d.date, period) && (!q || norm(`${d.name} ${d.original || ''} ${d.label} ${d.aiSummary} ${contactById(d.contactId).name}`).includes(q)));
+  const inFolder = (d) => !folder || d.folderKey === folder;
+  const searched = list.filter((d) => inPeriod(d.date, period) && inFolder(d) && docMatches(d, q));
   const filtered = searched.filter((d) => type === 'Tous' || d.type === type).sort((a, b) => sort.dir * SORTS[sort.key](a, b) || b.date.localeCompare(a.date));
   const sortBy = (key) => setSort((s) => (s.key === key ? { key, dir: -s.dir } : { key, dir: key === 'sender' ? 1 : -1 }));
   const SortHead = ({ k, label, right }) => (
@@ -1071,6 +1078,17 @@ function DocsView({ list, query, onPreview, onOpenThread, onNotify, onDownload, 
   };
   const invoices = filtered.filter((d) => d.type === 'Factures');
   const total = invoices.reduce((s, d) => s + d.amount, 0);
+  const folderName = folder ? ((FOLDER_LIST.find((f) => f.key === folder) || {}).name || '') : '';
+  const showFolders = view === 'folders' && !folder && !q;
+  const folders = useMemo(() => {
+    const m = {};
+    list.filter((d) => inPeriod(d.date, period) && (type === 'Tous' || d.type === type)).forEach((d) => {
+      const f = m[d.folderKey] || (m[d.folderKey] = { key: d.folderKey, name: d.folder, docs: [], total: 0, last: '' });
+      f.docs.push(d); if (d.type === 'Factures' && showAmount(d)) f.total += d.amount; if (d.date > f.last) f.last = d.date;
+    });
+    return Object.values(m).sort((a, b) => b.last.localeCompare(a.last));
+  }, [list, period, type, list.length]);
+  const listView = view === 'folders' ? 'grid' : view;
 
   const Actions = ({ d, nowrap }) => (
     <div className={`flex gap-1.5 ${nowrap ? 'flex-nowrap whitespace-nowrap' : 'flex-wrap'}`}>
@@ -1085,15 +1103,17 @@ function DocsView({ list, query, onPreview, onOpenThread, onNotify, onDownload, 
       <div className="mx-auto max-w-6xl px-4 pb-10 pt-4">
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
-            <h1 className="text-xl font-semibold tracking-tight text-zinc-900">Documents & Factures</h1>
-            <p className="text-sm text-zinc-500">{searched.length} pièces jointes extraites et classées par l’IA</p>
+            <h1 className="flex items-center gap-1.5 text-xl font-semibold tracking-tight text-zinc-900">
+              {folder ? <><button onClick={() => setFolder(null)} className="text-zinc-500 hover:text-zinc-900 hover:underline">Documents & Factures</button><ChevronRight className="h-4 w-4 text-zinc-400" /><FolderOpen className="h-5 w-5 text-amber-500" /><span className="truncate">{folderName}</span></> : 'Documents & Factures'}
+            </h1>
+            <p className="text-sm text-zinc-500">{showFolders ? `${folders.length} dossier${folders.length > 1 ? 's' : ''} (un par société) · ${list.length} pièces jointes` : `${searched.length} pièce${searched.length > 1 ? 's' : ''} jointe${searched.length > 1 ? 's' : ''}${q ? ' trouvée' + (searched.length > 1 ? 's' : '') : ' extraites et classées par l’IA'}${folder ? ' dans ce dossier' : ''}`}</p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <label className="sr-only" htmlFor="doc-period">Période</label>
             <select id="doc-period" value={period} onChange={(e) => setPeriod(e.target.value)} className="h-8 rounded-lg border border-zinc-200 bg-white px-2 text-sm text-zinc-800 outline-none focus:ring-2 focus:ring-zinc-200">
               {PERIODS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
             </select>
-            {view === 'grid' && (
+            {listView === 'grid' && !showFolders && (
               <>
                 <label className="sr-only" htmlFor="doc-sort">Trier par</label>
                 <select id="doc-sort" value={`${sort.key}:${sort.dir}`} onChange={(e) => { const [key, dir] = e.target.value.split(':'); setSort({ key, dir: Number(dir) }); }} className="h-8 rounded-lg border border-zinc-200 bg-white px-2 text-sm text-zinc-800 outline-none focus:ring-2 focus:ring-zinc-200">
@@ -1104,8 +1124,8 @@ function DocsView({ list, query, onPreview, onOpenThread, onNotify, onDownload, 
               </>
             )}
             <div className="flex rounded-lg border border-zinc-200 bg-white p-0.5">
-              {[['grid', LayoutGrid, 'Grille'], ['table', List, 'Tableau']].map(([v, Icon, l]) => (
-                <button key={v} onClick={() => setView(v)} className={`inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-sm font-medium ${view === v ? 'bg-zinc-100 text-zinc-900' : 'text-zinc-500 hover:text-zinc-900'}`}><Icon className="h-3.5 w-3.5" />{l}</button>
+              {[['folders', Folder, 'Dossiers'], ['grid', LayoutGrid, 'Grille'], ['table', List, 'Tableau']].map(([v, Icon, l]) => (
+                <button key={v} onClick={() => { setView(v); if (v !== 'folders') setFolder(null); }} className={`inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-sm font-medium ${view === v ? 'bg-zinc-100 text-zinc-900' : 'text-zinc-500 hover:text-zinc-900'}`}><Icon className="h-3.5 w-3.5" />{l}</button>
               ))}
             </div>
             {live && list.some((d) => !d.storagePath) && (
@@ -1131,7 +1151,31 @@ function DocsView({ list, query, onPreview, onOpenThread, onNotify, onDownload, 
           {DOC_TYPES.map((t) => <Pill key={t} active={type === t} onClick={() => setType(t)} count={t === 'Tous' ? searched.length : searched.filter((d) => d.type === t).length}>{t}</Pill>)}
         </div>
 
-        {!filtered.length ? <div className="mt-4"><Empty icon={FileText} title="Aucun document" text="Aucune pièce jointe ne correspond à ces filtres." /></div> : view === 'grid' ? (
+        {showFolders ? (
+          !folders.length ? <div className="mt-4"><Empty icon={Folder} title="Aucun dossier" text="Aucune pièce jointe ne correspond à ces filtres." /></div> : (
+            <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
+              {folders.map((f) => {
+                const types = [...new Set(f.docs.map((d) => d.type))];
+                return (
+                  <button key={f.key} onClick={() => setFolder(f.key)} className="flex flex-col rounded-xl border border-zinc-200 bg-white p-4 text-left transition-shadow hover:border-zinc-300 hover:shadow-sm">
+                    <div className="flex items-start gap-3">
+                      <div className="grid h-10 w-10 shrink-0 place-items-center rounded-lg bg-amber-50 text-amber-500"><Folder className="h-5 w-5 fill-current" /></div>
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-sm font-semibold text-zinc-900" title={f.name}>{f.name}</div>
+                        <div className="text-xs text-zinc-500">{f.docs.length} document{f.docs.length > 1 ? 's' : ''} · dernier le {fmtDate(f.last, { day: 'numeric', month: 'short', year: 'numeric' })}</div>
+                      </div>
+                      <ChevronRight className="mt-2 h-4 w-4 shrink-0 text-zinc-400" />
+                    </div>
+                    <div className="mt-3 flex items-end justify-between gap-2">
+                      <div className="flex flex-wrap gap-1">{types.map((t) => <Badge key={t} label={DOC_STYLE[t].singular} styles={DOC_STYLE[t].badge} />)}</div>
+                      {f.total > 0 && <div className="shrink-0 text-right"><div className="text-[11px] text-zinc-500">Factures</div><div className="text-sm font-semibold tabular-nums text-zinc-900">{eur(f.total)}</div></div>}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )
+        ) : !filtered.length ? <div className="mt-4"><Empty icon={FileText} title="Aucun document" text={q ? `Aucun document ne contient « ${query} »${folder ? ' dans ce dossier' : ''}.` : 'Aucune pièce jointe ne correspond à ces filtres.'} /></div> : listView === 'grid' ? (
           <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2 2xl:grid-cols-3">
             {filtered.map((d) => {
               const c = contactById(d.contactId);
@@ -1146,6 +1190,7 @@ function DocsView({ list, query, onPreview, onOpenThread, onNotify, onDownload, 
                     </div>
                   </div>
                   <dl className="mt-3 grid grid-cols-2 gap-y-1.5 text-sm">
+                    {!folder && <><dt className="text-zinc-500">Dossier</dt><dd className="truncate text-right"><button onClick={() => { setFolder(d.folderKey); setView('folders'); }} className="inline-flex max-w-full items-center gap-1 font-medium text-zinc-900 hover:underline"><Folder className="h-3.5 w-3.5 shrink-0 fill-current text-amber-500" /><span className="truncate">{d.folder}</span></button></dd></>}
                     <dt className="text-zinc-500">Expéditeur</dt><dd className="truncate text-right text-zinc-900">{c.name}</dd>
                     <dt className="text-zinc-500">Date</dt><dd className="text-right text-zinc-900">{fmtDate(d.date, { day: 'numeric', month: 'short', year: 'numeric' })}</dd>
                     <dt className="text-zinc-500">Catégorie IA</dt><dd className="text-right"><Badge label={DOC_STYLE[d.type].singular} styles={DOC_STYLE[d.type].badge} /></dd>
@@ -1158,15 +1203,16 @@ function DocsView({ list, query, onPreview, onOpenThread, onNotify, onDownload, 
           </div>
         ) : (
           <div className="mt-4 overflow-x-auto rounded-xl border border-zinc-200 bg-white">
-            <table className="w-full text-sm" style={{ minWidth: 980 }}>
+            <table className="w-full text-sm" style={{ minWidth: 1100 }}>
               <thead><tr className="border-b border-zinc-200 text-left text-xs text-zinc-500">
-                <th className="px-4 py-2.5 font-medium">Fichier</th><SortHead k="sender" label="Expéditeur" /><SortHead k="date" label="Date" />
+                <th className="px-4 py-2.5 font-medium">Fichier</th><th className="px-3 py-2.5 font-medium">Dossier</th><SortHead k="sender" label="Expéditeur" /><SortHead k="date" label="Date" />
                 <th className="whitespace-nowrap px-3 py-2.5 font-medium">Catégorie IA</th><SortHead k="amount" label="Montant TTC" right /><th className="px-4 py-2.5" />
               </tr></thead>
               <tbody>
                 {filtered.map((d) => (
                   <tr key={d.id} className="border-b border-zinc-100 last:border-0 hover:bg-zinc-50">
                     <td className="px-4 py-2.5"><div className="flex items-center gap-3"><DocTile d={d} size="h-8 w-8" /><span className="max-w-sm truncate font-medium text-zinc-900" title={`${d.name}\nFichier d’origine : ${d.original || d.name}`}>{d.name}</span></div></td>
+                    <td className="whitespace-nowrap px-3 py-2.5"><button onClick={() => { setFolder(d.folderKey); setView('folders'); }} className="inline-flex items-center gap-1 text-zinc-700 hover:underline"><Folder className="h-3.5 w-3.5 fill-current text-amber-500" />{d.folder}</button></td>
                     <td className="whitespace-nowrap px-3 py-2.5 text-zinc-600">{contactById(d.contactId).name}</td>
                     <td className="whitespace-nowrap px-3 py-2.5 text-zinc-600">{fmtDate(d.date, { day: '2-digit', month: '2-digit', year: 'numeric' })}</td>
                     <td className="px-3 py-2.5"><Badge label={DOC_STYLE[d.type].singular} styles={DOC_STYLE[d.type].badge} /></td>
@@ -1310,6 +1356,8 @@ async function ensureStored(d) {
 /* ---------- Noms de fichiers parlants ---------- */
 // « scan.pdf » devient « 2026-11-29 Facture EDF - électricité novembre 2026 - 438,62 EUR.pdf »
 Object.assign(DEMO_DOCUMENTS.find((d) => d.id === 'd5') || {}, { supplier: 'Banque Populaire' });
+Object.assign(DEMO_DOCUMENTS.find((d) => d.id === 'd7') || {}, { supplier: 'SNCF Connect' });
+Object.assign(DEMO_DOCUMENTS.find((d) => d.id === 'd8') || {}, { supplier: 'Assurance Horizon' });
 Object.assign(DEMO_DOCUMENTS.find((d) => d.id === 'd6') || {}, { supplier: 'Cabinet Dupont' });
 Object.assign(DEMO_DOCUMENTS.find((d) => d.id === 'd9') || {}, { supplier: 'Cabinet Dupont' });
 Object.assign(DEMO_DOCUMENTS.find((d) => d.id === 'd3') || {}, { supplier: 'Agence Pixel Nord' });
@@ -1340,6 +1388,68 @@ function smartName(d) {
 }
 function renameDocs() {
   DOCUMENTS.forEach((d) => { if (!d.original) d.original = d.name; d.name = smartName(d); });
+  assignFolders();
+}
+
+/* ---------- Dossiers par société ---------- */
+const LEGAL_WORDS = /\b(sas|sasu|sa|sarl|eurl|sci|snc|gmbh|ltd|limited|inc|llc|plc|bv|srl|spa|ag|co|company|corp|corporation|groupe?|holding|france|europe|ireland|international|services?|service client|entreprises?|pro|particuliers?|agence|cabinet|societe|ste|the|le|la|les)\b/g;
+const looksDomain = (t) => /^[\w-]+(\.[\w-]+)+$/.test(String(t || '').trim()) || String(t || '').includes('@');
+function folderRaw(d) {
+  if (d.supplier && !looksDomain(d.supplier)) return d.supplier.trim();
+  const c = contactById(d.contactId);
+  if (!c) return 'Divers';
+  if (c.org && !looksDomain(c.org) && !/^(gmail|outlook|hotmail|yahoo|orange|free|sfr|laposte|icloud)\b/i.test(c.org)) return c.org.trim();
+  if (c.name && !c.name.includes('@')) return c.name.trim();
+  return docOrg(d) || 'Divers';
+}
+const folderKeyOf = (name) => { const n = norm(name).replace(/[.,&'’()/-]/g, ' '); return n.replace(LEGAL_WORDS, ' ').replace(/\s+/g, ' ').trim() || n.replace(/\s+/g, ' ').trim(); };
+let FOLDER_LIST = [];
+function assignFolders() {
+  const raws = DOCUMENTS.map((d) => ({ d, raw: folderRaw(d) }));
+  const keys = [...new Set(raws.map((x) => folderKeyOf(x.raw)))].sort((a, b) => a.length - b.length);
+  const canon = {};
+  keys.forEach((k) => { const parent = keys.find((p) => p !== k && p.length >= 3 && k.startsWith(`${p} `)); canon[k] = parent ? canon[parent] || parent : k; });
+  const names = {};
+  raws.forEach(({ d, raw }) => { const k = canon[folderKeyOf(raw)]; d.folderKey = k; (names[k] = names[k] || []).push(raw); });
+  const display = {};
+  Object.entries(names).forEach(([k, l]) => {
+    const freq = {}; l.forEach((n) => { freq[n] = (freq[n] || 0) + 1; });
+    display[k] = Object.keys(freq).sort((a, b) => freq[b] - freq[a] || a.length - b.length)[0];
+  });
+  DOCUMENTS.forEach((d) => { d.folder = display[d.folderKey]; });
+  FOLDER_LIST = Object.keys(display).map((k) => ({ key: k, name: display[k] }));
+}
+// Dossier cité dans une question (« factures EDF », « documents de la banque populaire »)
+function folderInQuery(q) {
+  const words = q.split(/[^a-z0-9]+/).filter((w) => w.length > 1);
+  let best = null;
+  FOLDER_LIST.forEach((f) => {
+    const fw = f.key.split(' ').filter((w) => w.length > 1);
+    const nameW = norm(f.name).split(/[^a-z0-9]+/).filter((w) => w.length > 2 && !STOP.has(w));
+    const hit = fw.length && fw.every((w) => words.includes(w)) ? fw.length + 1 : nameW.filter((w) => words.includes(w)).length;
+    if (hit && (!best || hit > best.hit)) best = { ...f, hit };
+  });
+  return best;
+}
+// Texte de recherche d'un document (tout ce qu'on peut chercher), calculé une fois
+const DOC_HAY = new WeakMap();
+function docHay(d) {
+  const key = `${d.name}|${d.folder}|${d.amount}`;
+  const h = DOC_HAY.get(d); if (h && h.key === key) return h.v;
+  const c = contactById(d.contactId) || { name: '', org: '', email: '' };
+  const amt = showAmount(d) ? `${d.amount} ${String(d.amount).replace('.', ',')} ${d.amount.toFixed(2)} ${d.amount.toFixed(2).replace('.', ',')} ${eur(d.amount)}` : '';
+  const v = norm([d.name, d.original, d.label, d.aiSummary, d.folder, d.supplier, d.number, DOC_STYLE[d.type].singular, d.type, c.name, c.org, c.email, amt,
+    fmtDate(d.date, { day: 'numeric', month: 'long', year: 'numeric' }), d.date, ...(d.lines || []).map((l) => l.join(' '))].filter(Boolean).join(' '));
+  DOC_HAY.set(d, { key, v });
+  return v;
+}
+// Tous les mots de la recherche doivent se retrouver (accents ignorés, pluriels et débuts de mots acceptés)
+function docMatches(d, q) {
+  if (!q) return true;
+  const hay = docHay(d);
+  if (hay.includes(q)) return true;
+  const words = q.split(/\s+/).map((w) => w.replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, '')).filter((w) => w && !STOP.has(w) && (w.length > 1 || /\d/.test(w)));
+  return words.length > 0 && words.every((w) => hay.includes(w) || (w.length > 4 && hay.includes(w.replace(/s$/, ''))) || (w.length > 6 && hay.includes(w.slice(0, 6))));
 }
 
 /* ---------- Thème clair / sombre ---------- */
@@ -2198,7 +2308,9 @@ function buildContext(question) {
   const pickM = []; const seen = new Set();
   [...msgs.slice(0, 18), ...recent.slice(0, 6)].forEach((h) => { if (!seen.has(h.m.id) && pickM.length < 22) { seen.add(h.m.id); pickM.push(h); } });
   const docsSorted = docs.length ? docs.map((x) => x.d) : [];
-  const pickD = [...new Set([...docsSorted.slice(0, 12), ...[...DOCUMENTS].sort((a, b) => String(b.date).localeCompare(String(a.date))).slice(0, 4)])].slice(0, 14);
+  const fq = folderInQuery(q);
+  const ofFolder = fq ? DOCUMENTS.filter((d) => d.folderKey === fq.key).sort((a, b) => String(b.date).localeCompare(String(a.date))) : [];
+  const pickD = [...new Set([...ofFolder.slice(0, 20), ...docsSorted.slice(0, 12), ...[...DOCUMENTS].sort((a, b) => String(b.date).localeCompare(String(a.date))).slice(0, 4)])].slice(0, fq ? 26 : 16);
   const refs = {};
   const lines = [];
   pickM.forEach(({ c, m }, i) => {
@@ -2208,7 +2320,7 @@ function buildContext(question) {
   pickD.forEach((d, i) => {
     const k = `D${i + 1}`; refs[k] = { kind: 'doc', id: d.id };
     const c = contactById(d.contactId) || { name: '' };
-    lines.push(`[${k}] Document ${DOC_STYLE[d.type].singular} du ${fmtDate(d.date, { day: '2-digit', month: '2-digit', year: 'numeric' })} — ${d.label} — de ${d.supplier || c.name}${showAmount(d) ? ` — ${d.amount.toFixed(2)} ${d.currency || 'EUR'} TTC` : ''}${d.number ? ` — n° ${d.number}` : ''}${d.aiSummary ? ` — ${d.aiSummary}` : ''}`);
+    lines.push(`[${k}] Document ${DOC_STYLE[d.type].singular} du ${fmtDate(d.date, { day: '2-digit', month: '2-digit', year: 'numeric' })} — Dossier « ${d.folder} » — ${d.label} — fichier « ${d.name} » — de ${d.supplier || c.name}${showAmount(d) ? ` — ${d.amount.toFixed(2)} ${d.currency || 'EUR'} TTC` : ''}${d.number ? ` — n° ${d.number}` : ''}${d.aiSummary ? ` — ${d.aiSummary}` : ''}`);
   });
   const todo = ACTIONS.filter((a) => !a.done).sort((a, b) => (a.date || '9999').localeCompare(b.date || '9999')).slice(0, 12);
   todo.forEach((a, i) => { const k = `A${i + 1}`; refs[k] = { kind: 'message', contactId: a.contactId, messageId: a.messageId }; lines.push(`[${k}] Échéance ${a.date ? fmtDate(a.date, { day: '2-digit', month: '2-digit', year: 'numeric' }) : 'sans date'} — ${a.text} (${(contactById(a.contactId) || {}).name || ''})`); });
