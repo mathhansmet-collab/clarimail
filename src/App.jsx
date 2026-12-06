@@ -732,6 +732,52 @@ function Coordonnees({ c }) {
   );
 }
 
+/* Liens, boutons, e-mails et téléphones cliquables dans le texte des mails */
+const URL_SRC = String.raw`(?:https?:\/\/|www\.)[^\s<>"'\[\]]+[^\s<>"'\[\]().,;:!?»’]`;
+const LINK_RE = new RegExp(String.raw`[<\[(]\s*(${URL_SRC})\s*[>\])]|(${URL_SRC})|([\w.+-]+@[\w-]+(?:\.[\w-]+)+)|((?<![\d\w])(?:\+33\s?|0)[1-9](?:[\s.]?\d{2}){4}(?!\d))`, 'gi');
+const hrefOf = (u) => (/^www\./i.test(u) ? `https://${u}` : u);
+const shortUrl = (u) => {
+  try { const x = new URL(hrefOf(u)); const p = x.pathname.length > 1 ? x.pathname : ''; const s = x.hostname.replace(/^www\./, '') + p; return s.length > 38 ? `${s.slice(0, 36)}…` : s; } catch (e) { return u.length > 38 ? `${u.slice(0, 36)}…` : u; }
+};
+const stop = (e) => e.stopPropagation();
+function LinkedLine({ line, mine, active }) {
+  const out = []; let last = 0; let k = 0; let m;
+  const cls = mine ? 'font-medium text-white underline decoration-blue-200 underline-offset-2 hover:decoration-white' : 'font-medium text-blue-600 underline decoration-blue-300 underline-offset-2 hover:decoration-blue-600';
+  const btn = mine ? 'my-1 inline-flex items-center gap-1.5 rounded-lg bg-white px-3 py-1.5 text-sm font-semibold text-blue-700 no-underline shadow-sm hover:bg-blue-50' : 'my-1 inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-sm font-semibold text-white no-underline shadow-sm hover:bg-blue-700';
+  const a = (href, label, title, extra) => (active
+    ? <a key={k++} href={href} target={/^(tel|mailto):/.test(href) ? undefined : '_blank'} rel="noopener noreferrer" title={title} onClick={stop} onKeyDown={stop} className={extra || `${cls} break-all`}>{label}</a>
+    : <span key={k++} title={title} className={mine ? 'underline' : 'text-zinc-500 underline decoration-dotted'}>{label}</span>);
+  LINK_RE.lastIndex = 0;
+  while ((m = LINK_RE.exec(line))) {
+    let before = line.slice(last, m.index);
+    if (m[1]) {
+      const url = m[1]; const lab = before.match(/([^\s<>\[\]()|:,.;!?][^<>\[\]()|,.;!?]{0,58}?)\s*[:\-–→»>]*\s*$/);
+      const lbl = lab && /\p{L}/u.test(lab[1]) ? lab[1].trim() : '';
+      if (lbl) {
+        before = before.slice(0, before.length - lab[0].length);
+        if (before) out.push(<React.Fragment key={k++}>{before}</React.Fragment>);
+        const alone = !before.trim() && !line.slice(m.index + m[0].length).trim() && lbl.length <= 45;
+        out.push(a(hrefOf(url), alone ? <>{lbl}<ExternalLink className="h-3.5 w-3.5" /></> : lbl, url, alone ? btn : undefined));
+      } else {
+        if (before) out.push(<React.Fragment key={k++}>{before}</React.Fragment>);
+        out.push(a(hrefOf(url), shortUrl(url), url));
+      }
+    } else {
+      if (before) out.push(<React.Fragment key={k++}>{before}</React.Fragment>);
+      if (m[2]) out.push(a(hrefOf(m[2]), shortUrl(m[2]), m[2]));
+      else if (m[3]) out.push(a(`mailto:${m[3]}`, m[3], `Écrire à ${m[3]}`));
+      else out.push(a(`tel:${m[4].replace(/[^\d+]/g, '')}`, m[4], `Appeler ${m[4]}`));
+    }
+    last = m.index + m[0].length;
+  }
+  if (last < line.length) out.push(<React.Fragment key={k++}>{line.slice(last)}</React.Fragment>);
+  return out;
+}
+function Linkify({ text, mine = false, active = true }) {
+  const lines = String(text || '').replace(/\[image:[^\]]*\]\s*/gi, '').split('\n');
+  return lines.map((l, i) => <React.Fragment key={i}>{i > 0 && '\n'}<LinkedLine line={l} mine={mine} active={active} /></React.Fragment>);
+}
+
 const isForward = (m) => /^\s*(tr|fwd?|fw)\s*:/i.test(m.subject || '') || /message transf[ée]r[ée]|forwarded message|r[ée]exp[ée]di[ée]/i.test(m.quoted || '');
 function ForwardedBlock({ text, mine }) {
   const [open, setOpen] = useState(true);
@@ -740,7 +786,7 @@ function ForwardedBlock({ text, mine }) {
       <button onClick={() => setOpen((v) => !v)} aria-expanded={open} className={`flex w-full items-center gap-1 text-xs font-semibold ${mine ? 'text-blue-50' : 'text-zinc-600'}`}>
         <Forward className="h-3.5 w-3.5" />Message transféré<ChevronDown className={`ml-auto h-3.5 w-3.5 transition-transform ${open ? '' : '-rotate-90'}`} />
       </button>
-      {open && <p className={`mt-1 max-h-72 overflow-y-auto whitespace-pre-wrap break-words leading-relaxed ${mine ? 'text-white' : 'text-zinc-700'}`}>{text}</p>}
+      {open && <p className={`mt-1 max-h-72 overflow-y-auto whitespace-pre-wrap break-words leading-relaxed ${mine ? 'text-white' : 'text-zinc-700'}`}><Linkify text={text} mine={mine} /></p>}
     </div>
   );
 }
@@ -841,9 +887,9 @@ function Thread({ c, highlight, activeMsg, onBack, onAttachments, onCategory, on
                 <div className="text-zinc-500">À : {mine ? `${c.name} <${c.email}>` : `${ME.name} <${myAddress(c)}>`}</div>
                 <div className="text-zinc-500">Date : {fmtDate(m.date, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })} {fmtTime(m.date)}</div>
                 <div className="mb-3 text-zinc-500">Objet : {m.subject}</div>
-                <p className="whitespace-pre-wrap">{m.text}</p>
+                <p className="whitespace-pre-wrap break-words"><Linkify text={m.text} /></p>
                 <p className="mt-3 whitespace-pre-wrap text-zinc-400">--{'\n'}{mine ? (m.signature || ME.name) : (m.signature || c.signature || '—')}</p>
-                {m.quoted && <p className="mt-3 whitespace-pre-wrap border-l-2 border-zinc-200 pl-2 text-zinc-400">{m.quoted}</p>}
+                {m.quoted && <p className="mt-3 whitespace-pre-wrap break-words border-l-2 border-zinc-200 pl-2 text-zinc-400"><Linkify text={m.quoted} /></p>}
                 {m.attachments && <p className="mt-3 text-zinc-500">Pièces jointes : {m.attachments.map((id) => docById(id)?.name).filter(Boolean).join(', ')}</p>}
                 <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 font-sans text-xs font-medium">
                   {m.webLink && <a href={m.webLink} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-blue-600 hover:underline"><ExternalLink className="h-3 w-3" />Ouvrir l’original dans {c.source === 'gmail' ? 'Gmail' : 'Outlook'}</a>}
@@ -875,7 +921,7 @@ function Thread({ c, highlight, activeMsg, onBack, onAttachments, onCategory, on
                     title={filesOf(m).length ? 'Afficher la pièce jointe à droite' : undefined}
                     className={`max-w-xs rounded-2xl px-4 py-2.5 sm:max-w-md ${filesOf(m).length ? 'cursor-pointer' : ''} ${mine ? 'rounded-br-md bg-blue-600 text-white' : 'rounded-bl-md border border-zinc-200 bg-white text-zinc-900'} ${highlight === m.id ? 'ring-2 ring-amber-400 ring-offset-2' : activeMsg === m.id ? 'ring-2 ring-blue-400 ring-offset-2' : ''}`}>
                     <div className={`mb-0.5 text-xs font-medium ${mine ? 'text-blue-100' : 'text-zinc-400'}`}>{m.subject}</div>
-                    <p className="whitespace-pre-line text-sm leading-relaxed">{m.text}</p>
+                    <p className="whitespace-pre-line break-words text-sm leading-relaxed"><Linkify text={m.text} mine={mine} /></p>
                     {isForward(m) && m.quoted && !/message transf[ée]r[ée]/i.test(m.text) && <ForwardedBlock text={m.quoted} mine={mine} />}
                     {m.attachments && (
                       <div className="mt-2 flex flex-wrap gap-1.5">
@@ -2151,7 +2197,8 @@ function SpamView({ api, query, onCount, onNotify, onConfirm, kind = 'spam' }) {
                     <>
                       <div className="text-xs text-zinc-500">De : {open.mail.de} &lt;{open.mail.email}&gt; · {fmtDate(open.mail.date, { day: 'numeric', month: 'long', year: 'numeric' })} {fmtTime(open.mail.date)}</div>
                       {open.mail.pieces && open.mail.pieces.length > 0 && <div className="mt-1 text-xs text-zinc-500">Pièces jointes (non ouvertes) : {open.mail.pieces.join(', ')}</div>}
-                      <p className="mt-3 max-h-80 overflow-y-auto whitespace-pre-wrap break-words rounded-lg bg-zinc-50 p-3 text-sm leading-relaxed text-zinc-700">{open.mail.texte || '(mail vide)'}</p>
+                      <p className="mt-3 max-h-80 overflow-y-auto whitespace-pre-wrap break-words rounded-lg bg-zinc-50 p-3 text-sm leading-relaxed text-zinc-700">{open.mail.texte ? <Linkify text={open.mail.texte} active={kind !== 'spam'} /> : '(mail vide)'}</p>
+                      {kind === 'spam' && /https?:\/\//.test(open.mail.texte || '') && <p className="mt-1 text-xs text-zinc-500">Les liens sont désactivés dans les spams par sécurité.</p>}
                     </>
                   )}
                   <div className="mt-3 flex flex-wrap gap-2">
