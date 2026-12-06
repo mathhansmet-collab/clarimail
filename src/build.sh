@@ -9,7 +9,7 @@ import os, json
 css=open('out.css').read(); js=open('out.js').read().replace('</script','<\\/script')
 dflt=''
 if os.environ.get('CLARIMAIL_URL') and os.environ.get('CLARIMAIL_KEY'):
-    dflt='<script>window.__CLARIMAIL_DEFAULT__='+json.dumps({'url':os.environ['CLARIMAIL_URL'],'key':os.environ['CLARIMAIL_KEY']})+'</script>'
+    dflt='<script>window.__CLARIMAIL_DEFAULT__='+json.dumps({'url':os.environ['CLARIMAIL_URL'],'key':os.environ['CLARIMAIL_KEY'],'service':os.environ.get('CLARIMAIL_SERVICE','')})+'</script>'
 open('../index.html','w').write(f'''<!DOCTYPE html>
 <html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Clarimail</title>{dflt}

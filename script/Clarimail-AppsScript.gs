@@ -231,6 +231,7 @@ function doPost(e) {
   try {
     let b = {};
     try { b = JSON.parse((e && e.postData && e.postData.contents) || '{}'); } catch (x) { b = {}; }
+    if (b.action === 'lien_connexion') return json_(lienConnexion_(b));
     verifierSession_(b.token);
     if (b.action === 'sync') {
       const c = CacheService.getScriptCache();
@@ -503,6 +504,25 @@ function stocker_(chemin, blob) {
     contentType: blob.getContentType(), payload: blob.getBytes(), muteHttpExceptions: true,
   });
   if (r.getResponseCode() >= 300) throw new Error(`Stockage ${r.getResponseCode()} : ${r.getContentText().slice(0, 200)}`);
+}
+
+// Connexion sans mot de passe : envoie un lien de connexion à l'une de VOS adresses (Gmail, Outlook…)
+function lienConnexion_(b) {
+  const adr = String(b.adresse || '').trim().toLowerCase();
+  if (MES_ADRESSES.map((a) => a.toLowerCase()).indexOf(adr) < 0) return { ok: false, inconnu: true };
+  const cache = CacheService.getScriptCache();
+  if (cache.get('lien-' + adr)) return { ok: false, attendre: true };
+  cache.put('lien-' + adr, '1', 60);
+  const retour = /^https:\/\/[\w.-]+\/[\w./-]*$/.test(String(b.retour || '')) ? String(b.retour) : 'https://mathhansmet-collab.github.io/clarimail/';
+  const compte = supabase_('GET', `/auth/v1/admin/users/${USER_ID}`);
+  const lien = supabase_('POST', '/auth/v1/admin/generate_link', { type: 'magiclink', email: compte.email });
+  const jeton = (lien.properties && lien.properties.hashed_token) || lien.hashed_token;
+  if (!jeton) throw new Error('Supabase n’a pas fourni de lien de connexion.');
+  const url = `${retour}?jeton=${encodeURIComponent(jeton)}`;
+  GmailApp.sendEmail(adr, 'Votre lien de connexion Clarimail',
+    `Bonjour,\n\nPour vous connecter à Clarimail, ouvrez ce lien (valable 1 heure, une seule fois) :\n${url}\n\nSi vous n'avez rien demandé, ignorez ce message.`,
+    { name: 'Clarimail', htmlBody: `<div style="font-family:Arial,sans-serif;font-size:15px;color:#18181b"><p>Bonjour,</p><p>Pour vous connecter à Clarimail, touchez le bouton ci-dessous.</p><p><a href="${url}" style="display:inline-block;background:#2563eb;color:#fff;text-decoration:none;font-weight:bold;padding:12px 22px;border-radius:10px">Se connecter à Clarimail</a></p><p style="color:#71717a;font-size:13px">Lien valable 1 heure, une seule fois. Si vous n'avez rien demandé, ignorez ce message.</p></div>` });
+  return { ok: true };
 }
 
 function verifierSession_(token) {

@@ -2647,6 +2647,14 @@ function LoginScreen({ config, onSettings, onDemo }) {
     const adr = email.trim();
     if (!/^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i.test(adr)) { setErr('Adresse e-mail incomplète.'); return; }
     setBusy('magic'); setErr(''); setInfo(''); setSent('');
+    const svc = [config && config.n8n, DEFAULT_CONFIG && DEFAULT_CONFIG.service].find(isAppsScript);
+    if (svc) {
+      try {
+        const rep = await fetch(svc, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=UTF-8' }, body: JSON.stringify({ action: 'lien_connexion', adresse: adr, retour: appUrl() }) }).then((x) => x.json());
+        if (rep && rep.ok) { setBusy(''); setSent(adr); return; }
+        if (rep && rep.attendre) { setBusy(''); setErr('Un lien vient déjà d’être envoyé à cette adresse : regardez votre boîte de réception (ou patientez une minute).'); return; }
+      } catch (x) { /* service injoignable : on tente Supabase */ }
+    }
     const { error } = await getClient(config).auth.signInWithOtp({ email: adr, options: { shouldCreateUser: false, emailRedirectTo: appUrl() } });
     setBusy('');
     if (!error) { setSent(adr); return; }
@@ -2708,7 +2716,7 @@ function LoginScreen({ config, onSettings, onDemo }) {
         )}
         {magic && sent && (
           <div className="mt-4 border-t border-zinc-200 pt-4">
-            <p className="flex gap-2 rounded-lg bg-emerald-50 p-2.5 text-sm text-emerald-700"><CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" /><span>Lien envoyé à <b>{sent}</b>. Ouvrez le mail de connexion reçu (expéditeur « Supabase Auth ») et touchez le lien, <b>sur cet appareil et dans ce navigateur</b>.</span></p>
+            <p className="flex gap-2 rounded-lg bg-emerald-50 p-2.5 text-sm text-emerald-700"><CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" /><span>Lien envoyé à <b>{sent}</b>. Ouvrez le mail « Votre lien de connexion Clarimail » et touchez le bouton <b>Se connecter à Clarimail</b>. Le lien est valable 1 heure.</span></p>
             <a href={WEBMAILS[magic].url} target="_blank" rel="noopener noreferrer" className="mt-3 inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl text-[15px] font-semibold text-white" style={{ background: WEBMAILS[magic].color }}>Ouvrir ma messagerie {WEBMAILS[magic].name}<ExternalLink className="h-4 w-4" /></a>
             <button type="button" onClick={() => setSent('')} className="mt-2 w-full text-center text-sm text-zinc-600 hover:text-zinc-900 hover:underline">Rien reçu ? Renvoyer le lien</button>
           </div>
@@ -2835,7 +2843,14 @@ export default function Clarimail() {
     fill(CONTACTS, []); fill(DOCUMENTS, []); fill(ACTIONS, []); setVersion((v) => v + 1);
     const sb = getClient(config);
     let alive = true;
-    sb.auth.getSession().then(({ data }) => { if (alive) { setSession(data.session); setAuthReady(true); } });
+    const jeton = new URLSearchParams(location.search).get('jeton');
+    const debut = jeton
+      ? sb.auth.verifyOtp({ token_hash: jeton, type: 'email' }).then(({ error }) => {
+        history.replaceState(null, '', appUrl());
+        if (error) notify('⚠️ Ce lien de connexion a expiré ou a déjà servi. Demandez-en un nouveau.');
+      })
+      : Promise.resolve();
+    debut.then(() => sb.auth.getSession()).then(({ data }) => { if (alive) { setSession(data.session); setAuthReady(true); } });
     const { data: sub } = sb.auth.onAuthStateChange((ev, s) => { if (!alive) return; setSession(s); if (ev === 'PASSWORD_RECOVERY') setRecovery(true); });
     return () => { alive = false; sub.subscription.unsubscribe(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
