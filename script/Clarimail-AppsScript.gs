@@ -194,7 +194,7 @@ function doPost(e) {
     const action = txt(b.action, 20);
     if (action === 'envoyer') {
       if (!b.provider_message_id || !txt(b.texte, 20000).trim()) throw new Error('Réponse vide ou mail introuvable.');
-      GmailApp.getMessageById(txt(b.provider_message_id, 200)).reply(txt(b.texte, 20000));
+      GmailApp.getMessageById(txt(b.provider_message_id, 200)).reply(txt(b.texte, 20000), { attachments: piecesJointes_(b) });
       return json_({ ok: true, envoye: true });
     }
     if (action === 'chercher') {
@@ -230,7 +230,7 @@ function doPost(e) {
       const note = txt(b.texte, 10000).trim();
       const entete = `---------- Message transféré ---------<br>De : ${esc(m.getFrom())}<br>Date : ${esc(Utilities.formatDate(m.getDate(), 'Europe/Paris', 'dd/MM/yyyy HH:mm'))}<br>Objet : ${esc(m.getSubject())}<br>À : ${esc(m.getTo())}<br><br>`;
       const html = `${note ? `<div>${esc(note).replace(/\n/g, '<br>')}</div><br>` : ''}${entete}${m.getBody()}`;
-      const opts = { htmlBody: html, attachments: m.getAttachments({ includeInlineImages: false }) };
+      const opts = { htmlBody: html, attachments: m.getAttachments({ includeInlineImages: false }).concat(piecesJointes_(b)) };
       if (cc.length) opts.cc = cc.join(',');
       m.forward(a.join(','), opts);
       return json_({ ok: true, envoye: true });
@@ -244,6 +244,7 @@ function doPost(e) {
       if (bad.length) throw new Error('Adresse invalide : ' + bad.join(', '));
       if (!txt(b.objet, 300).trim() || !txt(b.texte, 20000).trim()) throw new Error('Objet ou message vide.');
       const opts = cc.length ? { cc: cc.join(',') } : {};
+      const pj = piecesJointes_(b); if (pj.length) opts.attachments = pj;
       GmailApp.sendEmail(a.join(','), txt(b.objet, 300).trim(), txt(b.texte, 20000), opts);
       return json_({ ok: true, envoye: true });
     }
@@ -359,6 +360,17 @@ function recupererFichier_(docId) {
 /* ---------------------------------------------------------------------
    Outils
    --------------------------------------------------------------------- */
+// Pièces jointes envoyées depuis Clarimail (fichiers du PC ou du téléphone, en base64)
+function piecesJointes_(b) {
+  const l = Array.isArray(b.pieces) ? b.pieces.slice(0, 10) : [];
+  let total = 0;
+  return l.map((p) => {
+    const bytes = Utilities.base64Decode(String(p.data || ''));
+    total += bytes.length;
+    if (total > 20 * 1024 * 1024) throw new Error('Pièces jointes trop lourdes : 20 Mo au total maximum.');
+    return Utilities.newBlob(bytes, String(p.type || 'application/octet-stream').slice(0, 100), String(p.nom || 'fichier').replace(/[\\/:*?"<>|]/g, '_').slice(0, 120));
+  });
+}
 function json_(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
 function supaHeaders_() { const k = secret_('SUPABASE_SECRET'); return k.indexOf('sb_') === 0 ? { apikey: k } : { apikey: k, Authorization: `Bearer ${k}` }; }
 function cleanHeaders_(h) { const o = {}; Object.keys(h).forEach((k) => { if (h[k] !== undefined) o[k] = h[k]; }); return o; }

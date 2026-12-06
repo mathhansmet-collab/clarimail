@@ -1567,6 +1567,38 @@ function AttachmentPanel({ ids, current, onPick, onClose, onExpand, onDownload, 
   );
 }
 
+/* ---------- Pièces jointes à envoyer (depuis le PC ou le téléphone) ---------- */
+const MAX_PJ = 20 * 1024 * 1024;
+const tailleLisible = (n) => (n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} Ko` : `${(n / 1024 / 1024).toFixed(1).replace('.', ',')} Mo`);
+const lireBase64 = (f) => new Promise((ok, ko) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1] || ''); r.onerror = () => ko(new Error(`lecture impossible de ${f.name}`)); r.readAsDataURL(f); });
+const preparerPieces = async (files) => Promise.all(files.map(async (f) => ({ nom: f.name, type: f.type || 'application/octet-stream', data: await lireBase64(f) })));
+function AttachPicker({ files, setFiles, onError, disabled }) {
+  const ref = useRef(null);
+  const total = files.reduce((t, f) => t + f.size, 0);
+  const add = (list) => {
+    const next = [...files];
+    for (const f of list) {
+      if (next.length >= 10) { onError('10 pièces jointes au maximum.'); break; }
+      if (next.reduce((t, x) => t + x.size, 0) + f.size > MAX_PJ) { onError(`« ${f.name} » dépasse la limite de 20 Mo au total (limite de Gmail).`); continue; }
+      if (!next.some((x) => x.name === f.name && x.size === f.size)) next.push(f);
+    }
+    setFiles(next);
+  };
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      <input ref={ref} type="file" multiple className="hidden" onChange={(e) => { add([...e.target.files]); e.target.value = ''; }} />
+      <button type="button" disabled={disabled} onClick={() => ref.current && ref.current.click()} className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-sm font-medium text-zinc-700 ring-1 ring-zinc-200 hover:bg-zinc-100 disabled:opacity-50"><Paperclip className="h-4 w-4" />Joindre un fichier</button>
+      {files.map((f, i) => (
+        <span key={`${f.name}-${f.size}`} className="inline-flex max-w-full items-center gap-1 rounded-md bg-zinc-100 py-1 pl-2 pr-1 text-xs font-medium text-zinc-700">
+          <span className="truncate" style={{ maxWidth: 200 }} title={f.name}>{f.name}</span><span className="shrink-0 text-zinc-500">{tailleLisible(f.size)}</span>
+          <button type="button" onClick={() => setFiles(files.filter((_, j) => j !== i))} aria-label={`Retirer ${f.name}`} className="rounded p-0.5 text-zinc-500 hover:bg-zinc-200 hover:text-zinc-900"><X className="h-3 w-3" /></button>
+        </span>
+      ))}
+      {files.length > 1 && <span className="text-xs text-zinc-500">{tailleLisible(total)} au total</span>}
+    </div>
+  );
+}
+
 /* ---------- Répondre à un mail (proposition de l'IA) ---------- */
 function ReplyComposer({ c, m, api, onClose, onNotify }) {
   const [text, setText] = useState('');
@@ -1575,6 +1607,7 @@ function ReplyComposer({ c, m, api, onClose, onNotify }) {
   const [sending, setSending] = useState(false);
   const [err, setErr] = useState('');
   const [n8n, setN8n] = useState('');
+  const [files, setFiles] = useState([]);
   const asked = useRef(false);
   const subject = reSubject(m.subject);
   const ask = async (cons) => {
@@ -1588,7 +1621,7 @@ function ReplyComposer({ c, m, api, onClose, onNotify }) {
   const send = async () => {
     if (!text.trim() || sending) return;
     setSending(true); setErr('');
-    try { await api.send(c, m, text.trim()); onClose(); }
+    try { await api.send(c, m, text.trim(), files.length ? await preparerPieces(files) : []); onClose(); }
     catch (e) { setErr(`Envoi impossible : ${(e && e.message) || e}`); }
     finally { setSending(false); }
   };
@@ -1627,7 +1660,8 @@ function ReplyComposer({ c, m, api, onClose, onNotify }) {
           <textarea value={text} onChange={(e) => setText(e.target.value)} rows={7} aria-label="Texte de la réponse" placeholder={busy ? '' : 'Votre réponse…'} className={`${box} resize-y bg-white py-2 leading-relaxed`} />
           {busy && <div className="absolute inset-0 grid place-items-center rounded-lg bg-white bg-opacity-80 text-sm text-zinc-600"><span className="inline-flex items-center gap-2"><Sparkles className="h-4 w-4 animate-pulse text-blue-500" />L’IA rédige une proposition…</span></div>}
         </div>
-        {!api.live && text && <p className="mt-1 text-xs text-zinc-500">Mode démo : proposition préparée sans IA. Une fois connecté, c’est Claude qui la rédige à partir de la discussion.</p>}
+        {!api.live && text && <p className="mt-1 text-xs text-zinc-500">Mode démo : proposition préparée sans IA. Une fois connecté, c’est l’IA qui la rédige à partir de la discussion.</p>}
+        {api.canAttach && <div className="mt-2"><AttachPicker files={files} setFiles={setFiles} onError={setErr} disabled={sending} /></div>}
         {err && <p className="mt-2 flex gap-2 rounded-lg bg-red-50 p-2.5 text-sm text-red-700"><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />{err}</p>}
 
         <div className="mt-2 flex flex-wrap items-center gap-2">
@@ -1657,6 +1691,7 @@ function NewMailModal({ api, initial, onClose, onNotify }) {
   const [busy, setBusy] = useState(false);
   const [sending, setSending] = useState(false);
   const [err, setErr] = useState('');
+  const [files, setFiles] = useState([]);
   const set = (k) => (e) => setF((x) => ({ ...x, [k]: e.target.value }));
   const known = useMemo(() => CONTACTS.filter((c) => c.email && !c.email.includes('noreply') && !c.email.includes('no-reply')).sort((x, y) => x.name.localeCompare(y.name, 'fr')), []);
   const contact = splitAddr(f.a).length === 1 ? CONTACTS.find((c) => c.email.toLowerCase() === splitAddr(f.a)[0].toLowerCase()) : null;
@@ -1683,7 +1718,7 @@ function NewMailModal({ api, initial, onClose, onNotify }) {
   const send = async () => {
     const pb = check(); if (pb) { setErr(pb); return; }
     setSending(true); setErr('');
-    try { await api.send({ a: splitAddr(f.a).join(', '), cc: splitAddr(f.cc).join(', '), objet: f.objet.trim(), texte: f.texte.trim() }, contact); onClose(); }
+    try { await api.send({ a: splitAddr(f.a).join(', '), cc: splitAddr(f.cc).join(', '), objet: f.objet.trim(), texte: f.texte.trim(), pieces: files.length ? await preparerPieces(files) : [] }, contact); onClose(); }
     catch (e) { setErr(`Envoi impossible : ${(e && e.message) || e}`); }
     finally { setSending(false); }
   };
@@ -1730,6 +1765,7 @@ function NewMailModal({ api, initial, onClose, onNotify }) {
               {busy && <div className="absolute inset-0 grid place-items-center rounded-lg bg-white bg-opacity-80 text-sm text-zinc-600"><span className="inline-flex items-center gap-2"><Sparkles className="h-4 w-4 animate-pulse text-blue-500" />L’IA rédige…</span></div>}
             </div>
             {!api.live && f.texte && <p className="mt-1 text-xs text-zinc-500">Mode démo : texte préparé sans IA et envoi simulé.</p>}
+            {api.canAttach && <div className="mt-2"><AttachPicker files={files} setFiles={setFiles} onError={setErr} disabled={sending} /></div>}
             {err && <p className="mt-2 flex gap-2 rounded-lg bg-red-50 p-2.5 text-sm text-red-700"><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />{err}</p>}
           </div>
         </div>
@@ -1750,6 +1786,7 @@ function ForwardModal({ c, m, api, onClose, onNotify }) {
   const [showCc, setShowCc] = useState(false);
   const [sending, setSending] = useState(false);
   const [err, setErr] = useState('');
+  const [ajouts, setAjouts] = useState([]);
   const set = (k) => (e) => setF((x) => ({ ...x, [k]: e.target.value }));
   const known = useMemo(() => CONTACTS.filter((x) => x.email && !/no-?reply/i.test(x.email)).sort((x, y) => x.name.localeCompare(y.name, 'fr')), []);
   const files = (m.attachments || []).map(docById).filter(Boolean);
@@ -1765,7 +1802,7 @@ function ForwardModal({ c, m, api, onClose, onNotify }) {
     const bad = [...to, ...cc].filter((x) => !validAddr(x));
     if (bad.length) { setErr(`Adresse invalide : ${bad.join(', ')}`); return; }
     setSending(true); setErr('');
-    try { await api.send(m, { a: to.join(', '), cc: cc.join(', '), texte: f.texte.trim() }); onNotify(`Mail transféré à ${to.join(', ')}${api.live ? '' : ' (démo)'}`); onClose(); }
+    try { await api.send(m, { a: to.join(', '), cc: cc.join(', '), texte: f.texte.trim(), pieces: ajouts.length ? await preparerPieces(ajouts) : [] }); onNotify(`Mail transféré à ${to.join(', ')}${api.live ? '' : ' (démo)'}`); onClose(); }
     catch (e) { setErr(`Transfert impossible : ${(e && e.message) || e}`); }
     finally { setSending(false); }
   };
@@ -1793,6 +1830,7 @@ function ForwardModal({ c, m, api, onClose, onNotify }) {
           )}
           <div className="px-4 py-3">
             <textarea value={f.texte} onChange={set('texte')} rows={4} aria-label="Votre message (facultatif)" placeholder="Ajoutez un mot (facultatif) : ex. « Pour info, voici la facture de novembre. »" className="w-full resize-y rounded-lg border border-zinc-200 bg-white px-3 py-2 text-base leading-relaxed outline-none focus:border-zinc-400 focus:ring-2 focus:ring-zinc-200 sm:text-sm" />
+            <div className="mt-2"><AttachPicker files={ajouts} setFiles={setAjouts} onError={setErr} disabled={sending} /></div>
             <div className="mt-3 rounded-lg border border-zinc-200 bg-zinc-50 p-3 text-sm">
               <div className="text-xs font-medium text-zinc-500">---------- Message transféré ----------</div>
               <div className="mt-1 text-xs text-zinc-500">De : {mine ? `${ME.name} <${myAddress(c)}>` : `${c.name} <${c.email}>`} · {fmtDate(m.date, { day: 'numeric', month: 'long', year: 'numeric' })} {fmtTime(m.date)}</div>
@@ -2702,6 +2740,7 @@ export default function Clarimail() {
   const openCompose = (init) => { setNav(false); if (live && !config.n8n) { setAskN8n({ retry: { kind: 'compose', init: init || {} } }); return; } setCompose(init || {}); };
   const newMailApi = {
     live,
+    canAttach: !live || isAppsScript(config && config.n8n),
     from: live ? (config.gmail || 'votre Gmail') : ME.gmail,
     draft: async (f) => {
       if (!live) { await new Promise((r) => setTimeout(r, 800)); return demoNewMail(f); }
@@ -2711,7 +2750,7 @@ export default function Clarimail() {
       return j.texte || '';
     },
     send: async (f, c) => {
-      if (live) await callN8n({ action: 'nouveau', a: f.a, cc: f.cc, objet: f.objet, texte: f.texte });
+      if (live) await callN8n({ action: 'nouveau', a: f.a, cc: f.cc, objet: f.objet, texte: f.texte, pieces: f.pieces || [] });
       if (c) { c.messages = [...c.messages, { id: `tmp-${Date.now()}`, from: 'me', date: new Date().toISOString(), subject: f.objet, text: f.texte, pending: live }]; setVersion((v) => v + 1); }
       notify(live ? `Message envoyé à ${f.a} depuis Gmail` : `Message envoyé à ${f.a} (démo)`);
     },
@@ -2779,7 +2818,7 @@ export default function Clarimail() {
   const forwardApi = {
     live,
     from: live ? (config.gmail || 'votre Gmail') : ME.gmail,
-    send: async (m, f) => { if (live) await callN8n({ action: 'transferer', provider_message_id: m.providerId, a: f.a, cc: f.cc, texte: f.texte }); else await new Promise((r) => setTimeout(r, 400)); },
+    send: async (m, f) => { if (live) await callN8n({ action: 'transferer', provider_message_id: m.providerId, a: f.a, cc: f.cc, texte: f.texte, pieces: f.pieces || [] }); else await new Promise((r) => setTimeout(r, 400)); },
   };
   const replyApi = {
     live,
@@ -2799,8 +2838,9 @@ export default function Clarimail() {
         message: `${m.text}${files.length ? `\n[Pièces jointes : ${files.join(', ')}]` : ''}`, consigne });
       return j.texte || '';
     },
-    send: async (c, m, text) => {
-      if (live) await callN8n({ action: 'envoyer', provider_message_id: m.providerId, texte: text });
+    canAttach: !live || isAppsScript(config && config.n8n),
+    send: async (c, m, text, pieces = []) => {
+      if (live) await callN8n({ action: 'envoyer', provider_message_id: m.providerId, texte: text, pieces });
       c.messages = [...c.messages, { id: `tmp-${Date.now()}`, from: 'me', date: new Date().toISOString(), subject: reSubject(m.subject), text, pending: live }];
       setVersion((v) => v + 1);
       notify(live ? `Réponse envoyée à ${c.name} depuis Gmail` : `Réponse envoyée à ${c.name} (démo)`);
