@@ -70,6 +70,9 @@ function synchroniser() {
     const vus = JSON.parse(p.getProperty('DERNIERS_IDS') || '[]');
     const essais = JSON.parse(p.getProperty('ESSAIS') || '{}');
     const threads = GmailApp.search(`after:${depuis - 120} ${RECHERCHE}`, 0, 30);
+    const garder = liste_('GARDER');
+    if (garder.length) GmailApp.search(`after:${depuis - 120} category:promotions {${garder.slice(-40).map((e) => `from:${e}`).join(' ')}}`, 0, 20).forEach((t) => threads.push(t));
+    nettoyerSilence_();
     const msgs = [];
     threads.forEach((t) => t.getMessages().forEach((m) => {
       const ts = Math.floor(m.getDate().getTime() / 1000);
@@ -102,12 +105,23 @@ function synchroniser() {
   return traites;
 }
 
+// Expéditeurs « ne plus recevoir » : leurs nouveaux mails partent à la corbeille (vérifié toutes les 10 minutes)
+function nettoyerSilence_() {
+  const p = props_(); const l = liste_('SILENCE');
+  if (!l.length || Date.now() - Number(p.getProperty('SILENCE_TS') || 0) < 10 * 60 * 1000) return;
+  p.setProperty('SILENCE_TS', String(Date.now()));
+  for (let i = 0; i < l.length; i += 30) {
+    const t = GmailApp.search(`newer_than:3d -in:trash {${l.slice(i, i + 30).map((e) => `from:${e}`).join(' ')}}`, 0, 100);
+    if (t.length) GmailApp.moveThreadsToTrash(t);
+  }
+}
+
 function dejaImporte_(id) {
   const rows = supabase_('GET', `/rest/v1/messages?select=id&user_id=eq.${USER_ID}&provider_message_id=eq.${encodeURIComponent(id)}`);
   return Array.isArray(rows) && rows.length > 0;
 }
 
-function traiterMail_(m) {
+function traiterMail_(m, garder) {
   const mine = MES_ADRESSES.map((a) => a.toLowerCase());
   const from = parseAdresse_(m.getFrom());
   const tos = String(m.getTo() || '').split(',').map(parseAdresse_).filter((x) => x.email);
@@ -151,6 +165,7 @@ function traiterMail_(m) {
 
   const brut = groq_([{ role: 'system', content: PROMPT_TRI }, { role: 'user', content: prompt }], MODELES_TRI, 3000);
   const ia = lireJson_(brut);
+  if (garder || liste_('GARDER').indexOf(from.email) >= 0) ia.ignorer = false; // expéditeur marqué « ce n'est pas une pub »
   ia.contact = ia.contact || {};
   if (!ia.contact.email) ia.contact.email = contactEmail;
   if (!ia.sujet) ia.sujet = m.getSubject();
@@ -189,7 +204,7 @@ function doPost(e) {
       return json_({ ok: true, nouveaux: synchroniser() });
     }
     const txt = (v, max) => String(v == null ? '' : v).slice(0, max);
-    if (/^spam|^signaler_spam$/.test(String(b.action || ''))) return json_(spam_(b));
+    if (/^spam|^signaler_spam$|^promo/.test(String(b.action || ''))) return json_(spam_(b));
     if (b.hook === 'clarimail-fichier' || b.action === 'fichier') return json_(recupererFichier_(txt(b.document_id, 60)));
     const action = txt(b.action, 20);
     if (action === 'envoyer') {
@@ -281,6 +296,8 @@ function doPost(e) {
 /* ---------------------------------------------------------------------
    SPAM : dossier Spam de Gmail, géré depuis Clarimail
    --------------------------------------------------------------------- */
+function liste_(k) { return JSON.parse(props_().getProperty(k) || '[]'); }
+function setListe_(k, l) { props_().setProperty(k, JSON.stringify(l.slice(-300))); }
 function bloques_() { return JSON.parse(props_().getProperty('BLOQUES') || '[]'); }
 function setBloques_(l) { props_().setProperty('BLOQUES', JSON.stringify(l.slice(-500))); }
 function resumeSpam_(t) {
@@ -295,8 +312,42 @@ function spam_(b) {
       const threads = GmailApp.getSpamThreads(0, 60);
       return { ok: true, spams: threads.map(resumeSpam_), nonLus: GmailApp.getSpamUnreadCount() };
     }
+    case 'promos': {
+      const q = 'category:promotions -in:trash -in:spam';
+      const threads = GmailApp.search(q, 0, 60);
+      return { ok: true, spams: threads.map(resumeSpam_), nonLus: GmailApp.search(`${q} is:unread`, 0, 100).length };
+    }
+    case 'promo_vider': {
+      let n = 0; let lot;
+      do { lot = GmailApp.search('category:promotions -in:trash -in:spam', 0, 100); if (lot.length) { GmailApp.moveThreadsToTrash(lot); n += lot.length; } } while (lot.length === 100 && n < 500);
+      return { ok: true, supprimes: n };
+    }
+    case 'promo_bloquer': {
+      const email = String(b.email || '').toLowerCase().trim();
+      if (!/^[^@\s]+@[^@\s]+$/.test(email)) throw new Error('Adresse invalide.');
+      setListe_('SILENCE', liste_('SILENCE').filter((e) => e !== email).concat([email]));
+      setListe_('GARDER', liste_('GARDER').filter((e) => e !== email));
+      let n = 0; let lot;
+      do { lot = GmailApp.search(`from:${email} -in:trash`, 0, 100); if (lot.length) { GmailApp.moveThreadsToTrash(lot); n += lot.length; } } while (lot.length === 100 && n < 500);
+      return { ok: true, supprimes: n };
+    }
+    case 'promo_garder': {
+      let importes = 0;
+      ids.forEach((id) => {
+        const m = fil_(id); const t = m.getThread(); t.moveToInbox(); t.markImportant();
+        const email = parseAdresse_(m.getFrom()).email;
+        setListe_('GARDER', liste_('GARDER').filter((e) => e !== email).concat([email]));
+        setListe_('SILENCE', liste_('SILENCE').filter((e) => e !== email));
+        t.getMessages().slice(-3).forEach((x) => { try { if (!dejaImporte_(x.getId())) { traiterMail_(x, true); importes += 1; } } catch (e) { Logger.log('Import promo : ' + e.message); } });
+      });
+      return { ok: true, importes };
+    }
+    case 'promo_supprimer':
+    case 'promo_lire':
+      return spam_(Object.assign({}, b, { action: b.action.replace('promo_', 'spam_') }));
     case 'spam_lire': {
       const m = fil_(ids[0]); const f = parseAdresse_(m.getFrom());
+      try { if (m.isUnread()) m.markRead(); } catch (e) { /* lecture seule */ }
       return { ok: true, mail: { id: m.getId(), de: f.nom || f.email, email: f.email, a: m.getTo(), sujet: m.getSubject(), date: m.getDate().toISOString(),
         texte: String(m.getPlainBody() || htmlEnTexte_(m.getBody()) || '').slice(0, 20000), pieces: m.getAttachments({ includeInlineImages: false }).map((a) => a.getName()) } };
     }

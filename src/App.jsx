@@ -4,7 +4,7 @@ import {
   PanelRightClose, PanelRightOpen, Menu, Receipt, FileSignature, FileSpreadsheet, LayoutGrid, List,
   MessageSquare, CheckCircle2, Plus, ArrowUpRight, Inbox, Image as ImageIcon, History, Loader2,
   Settings, LogOut, AlertTriangle, Database, ExternalLink,
-  ListChecks, Circle, Download, ArrowUpDown, ChevronDown, Trash2, MoreHorizontal, Reply, Copy, Moon, Sun, Monitor, LayoutList, Rows3, SquarePen, ShieldAlert, ShieldCheck, Forward, Phone, Globe, MapPin,
+  ListChecks, Circle, Download, ArrowUpDown, ChevronDown, Trash2, MoreHorizontal, Reply, Copy, Moon, Sun, Monitor, LayoutList, Rows3, SquarePen, ShieldAlert, ShieldCheck, Forward, Phone, Globe, MapPin, Tag, BellOff,
 } from 'lucide-react';
 import { createClient } from '@supabase/supabase-js';
 
@@ -493,6 +493,7 @@ function Sidebar({ tab, setTab, counts, accounts, scan, onScan, onAdd, onClose, 
     { id: 'sent', label: 'Messages envoyés', icon: Send, count: counts.sent, hint: 'mails envoyés' },
     { id: 'docs', label: 'Documents & Factures', icon: FileText, count: counts.docs, hint: 'fichiers extraits' },
     { id: 'todo', label: 'À faire', icon: ListChecks, count: counts.todo, alert: counts.urgent, hint: 'échéances en cours' },
+    { id: 'promo', label: 'Promotions', icon: Tag, count: counts.promo, hint: 'publicités non lues' },
     { id: 'spam', label: 'Spam', icon: ShieldAlert, count: counts.spam, hint: 'mails indésirables' },
   ];
   return (
@@ -1906,60 +1907,90 @@ const DEMO_SPAMS = [
   { id: 'sp2', de: 'Ameli Remboursement', email: 'noreply@ameli-remb.info', sujet: 'Remboursement en attente de 248,60 €', extrait: 'Vous avez droit à un remboursement. Pour le recevoir, confirmez vos coordonnées bancaires…', date: '2026-12-04T08:02:00', n: 1, nonLu: true },
   { id: 'sp3', de: 'Promo Flash', email: 'deals@mega-promo.shop', sujet: '-90 % sur les AirPods : dernières heures !!!', extrait: 'Offre exclusive réservée à nos meilleurs clients, stock limité…', date: '2026-12-02T19:45:00', n: 1, nonLu: false },
 ];
-function SpamView({ api, query, onCount, onNotify, onConfirm }) {
+const DEMO_PROMOS = [
+  { id: 'pr1', de: 'Carrefour', email: 'newsletter@carrefour-demo.fr', sujet: 'Vos plus belles traditions de Noël commencent en cuisine 🎄', extrait: 'Jouez au GRAND JEU de Noël et tentez de gagner des milliers de cadeaux…', date: '2026-12-06T11:20:00', n: 1, nonLu: true },
+  { id: 'pr2', de: 'Alucare', email: 'contact@alucare-demo.fr', sujet: '🔥 Le voici enfin : la nouveauté la plus demandée !', extrait: 'C’était la chose la plus demandée chez nous…', date: '2026-12-06T12:55:00', n: 1, nonLu: true },
+  { id: 'pr3', de: 'Fnac', email: 'offres@fnac-demo.fr', sujet: 'Black Friday prolongé : jusqu’à -40 %', extrait: 'Profitez encore de nos offres sur le high-tech…', date: '2026-12-04T09:00:00', n: 1, nonLu: false },
+];
+const FOLDERS = {
+  spam: {
+    title: 'Spam', icon: ShieldAlert, rowIcon: 'bg-red-50 text-red-600', warn: true,
+    intro: 'Gmail les détecte et les met de côté pour vous : rien à trier. Ils sont supprimés automatiquement au bout de 30 jours.',
+    keepLabel: 'Ce n’est pas un spam', emptyAll: 'Vider le spam', emptyTitle: 'Vider le spam ?',
+    emptyText: (n) => `Les ${n} mail${n > 1 ? 's' : ''} indésirables iront dans la corbeille de Gmail (supprimés définitivement par Gmail au bout de 30 jours).`,
+    none: 'Aucun spam', noneText: 'Votre dossier Spam est vide.', loading: 'Lecture du dossier Spam…', search: 'Rechercher dans le spam…',
+    unavailable: 'Spam disponible avec le script Google', unavailableText: 'Indiquez l’adresse de votre script Google Apps Script dans Réglages pour voir et gérer ici le dossier Spam de Gmail.',
+  },
+  promo: {
+    title: 'Promotions', icon: Tag, rowIcon: 'bg-amber-50 text-amber-600', warn: false,
+    intro: 'Publicités et newsletters rangées par Gmail dans l’onglet Promotions. Elles ne passent pas par l’IA et ne se mélangent pas à vos discussions.',
+    keepLabel: 'Ce n’est pas une pub', emptyAll: 'Tout supprimer', emptyTitle: 'Supprimer toutes les promotions ?',
+    emptyText: (n) => `Les mails de l’onglet Promotions${n ? ` (${n} affichés ici, et les plus anciens)` : ''} iront dans la corbeille de Gmail.`,
+    none: 'Aucune promotion', noneText: 'Votre onglet Promotions est vide.', loading: 'Lecture de l’onglet Promotions…', search: 'Rechercher dans les promotions…',
+    unavailable: 'Promotions disponibles avec le script Google', unavailableText: 'Indiquez l’adresse de votre script Google Apps Script dans Réglages pour voir ici l’onglet Promotions de Gmail.',
+  },
+};
+
+function SpamView({ api, query, onCount, onNotify, onConfirm, kind = 'spam' }) {
+  const F = FOLDERS[kind];
   const [list, setList] = useState(null);
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState(null); // { id, mail?, loading?, err? }
   const refresh = async () => {
     setBusy(true); setErr('');
-    try { const j = await api.list(); setList(j.spams || []); onCount((j.spams || []).length); }
+    try { const j = await api.list(); setList(j.spams || []); onCount(kind === 'promo' ? (j.spams || []).filter((x) => x.nonLu).length : (j.spams || []).length); }
     catch (e) { setErr((e && e.message) || String(e)); }
     finally { setBusy(false); }
   };
   useEffect(() => { if (api.available) refresh(); }, [api.available]); // eslint-disable-line react-hooks/exhaustive-deps
   const q = norm(query);
   const shown = (list || []).filter((x) => !q || norm(`${x.de} ${x.email} ${x.sujet} ${x.extrait}`).includes(q));
-  const remove = (ids) => { setList((l) => { const n = (l || []).filter((x) => !ids.includes(x.id)); onCount(n.length); return n; }); if (open && ids.includes(open.id)) setOpen(null); };
-  const act = async (kind, x) => {
+  const countOf = (l) => (kind === 'promo' ? l.filter((x) => x.nonLu).length : l.length);
+  const remove = (ids) => { setList((l) => { const n = (l || []).filter((x) => !ids.includes(x.id)); onCount(countOf(n)); return n; }); if (open && ids.includes(open.id)) setOpen(null); };
+  const act = async (what, x) => {
     try {
-      if (kind === 'pas') { const j = await api.notSpam([x.id]); remove([x.id]); onNotify(j.importes ? `« ${x.sujet} » remis dans votre boîte et classé dans Clarimail` : `« ${x.sujet} » remis dans votre boîte de réception`); }
-      else { await api.remove([x.id]); remove([x.id]); onNotify('Spam supprimé (dans la corbeille Gmail)'); }
+      if (what === 'pas') { const j = await api.notSpam([x.id]); remove([x.id]); onNotify(j.importes ? `« ${x.sujet} » classé dans Clarimail${kind === 'promo' ? ' ; les prochains mails de cet expéditeur aussi' : ''}` : `« ${x.sujet} » remis dans votre boîte de réception`); }
+      else if (what === 'bloquer') {
+        onConfirm({ title: `Ne plus recevoir ${x.de} ?`, text: `Tous les mails de ${x.email}, actuels et à venir, iront à la corbeille de Gmail. Vous pourrez annuler avec « ${F.keepLabel} » sur un de ses mails.`, label: 'Ne plus recevoir',
+          run: async () => { await api.block(x.email); setList((l) => { const n = (l || []).filter((y) => y.email !== x.email); onCount(countOf(n)); return n; }); setOpen(null); onNotify(`${x.de} : plus aucun mail ne vous arrivera`); } });
+      } else { await api.remove([x.id]); remove([x.id]); onNotify(`${kind === 'promo' ? 'Promotion' : 'Spam'} supprimé${kind === 'promo' ? 'e' : ''} (dans la corbeille Gmail)`); }
     } catch (e) { onNotify(`Action impossible : ${(e && e.message) || e}`); }
   };
   const read = async (x) => {
     if (open && open.id === x.id) { setOpen(null); return; }
     setOpen({ id: x.id, loading: true });
-    try { const j = await api.read(x.id); setOpen({ id: x.id, mail: j.mail }); }
+    const etaitNonLu = x.nonLu;
+    try { const j = await api.read(x.id); setOpen({ id: x.id, mail: j.mail }); if (etaitNonLu) setList((l) => { const n = (l || []).map((y) => (y.id === x.id ? { ...y, nonLu: false } : y)); onCount(countOf(n)); return n; }); }
     catch (e) { setOpen({ id: x.id, err: (e && e.message) || String(e) }); }
   };
   const empty = () => onConfirm({
-    title: 'Vider le spam ?', text: `Les ${list.length} mail${list.length > 1 ? 's' : ''} indésirables iront dans la corbeille de Gmail (supprimés définitivement par Gmail au bout de 30 jours).`, label: 'Vider le spam',
-    run: async () => { await api.empty(); setList([]); onCount(0); onNotify('Spam vidé'); },
+    title: F.emptyTitle, text: F.emptyText(list.length), label: F.emptyAll,
+    run: async () => { await api.empty(); setList([]); onCount(0); onNotify(kind === 'promo' ? 'Promotions supprimées' : 'Spam vidé'); },
   });
   if (!api.available) {
-    return <div className="grid h-full place-items-center p-6"><div className="max-w-md"><Empty icon={ShieldAlert} title="Spam disponible avec le script Google" text="Indiquez l’adresse de votre script Google Apps Script dans Réglages pour voir et gérer ici le dossier Spam de Gmail." /></div></div>;
+    return <div className="grid h-full place-items-center p-6"><div className="max-w-md"><Empty icon={F.icon} title={F.unavailable} text={F.unavailableText} /></div></div>;
   }
   return (
     <div className="h-full overflow-y-auto">
       <div className="mx-auto max-w-4xl px-4 pb-10 pt-4 sm:px-6">
         <div className="flex flex-wrap items-end gap-3">
           <div className="min-w-0 flex-1">
-            <h1 className="text-xl font-semibold tracking-tight text-zinc-900">Spam</h1>
-            <p className="text-sm text-zinc-500">Gmail les détecte et les met de côté pour vous : rien à trier. Ils sont supprimés automatiquement au bout de 30 jours.</p>
+            <h1 className="text-xl font-semibold tracking-tight text-zinc-900">{F.title}</h1>
+            <p className="text-sm text-zinc-500">{F.intro}</p>
           </div>
           <button onClick={refresh} disabled={busy} className="inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-sm font-medium text-zinc-700 ring-1 ring-zinc-200 hover:bg-zinc-100 disabled:opacity-60"><RefreshCw className={`h-3.5 w-3.5 ${busy ? 'animate-spin' : ''}`} />Actualiser</button>
-          {list && list.length > 0 && <button onClick={empty} className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-red-600 px-3 text-sm font-medium text-white hover:bg-red-700"><Trash2 className="h-3.5 w-3.5" />Vider le spam</button>}
+          {list && list.length > 0 && <button onClick={empty} className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-red-600 px-3 text-sm font-medium text-white hover:bg-red-700"><Trash2 className="h-3.5 w-3.5" />{F.emptyAll}</button>}
         </div>
-        <div className="mt-3 flex gap-2 rounded-lg bg-amber-50 p-2.5 text-xs text-amber-800"><AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />Ne cliquez jamais sur un lien et ne donnez jamais vos coordonnées bancaires depuis un mail indésirable. Ici, les liens ne sont pas cliquables et les images ne sont pas chargées.</div>
+        {F.warn && <div className="mt-3 flex gap-2 rounded-lg bg-amber-50 p-2.5 text-xs text-amber-800"><AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />Ne cliquez jamais sur un lien et ne donnez jamais vos coordonnées bancaires depuis un mail indésirable. Ici, les liens ne sont pas cliquables et les images ne sont pas chargées.</div>}
         {err && <p className="mt-3 flex gap-2 rounded-lg bg-red-50 p-2.5 text-sm text-red-700"><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />{err}</p>}
-        {!list && !err && <div className="mt-10 grid place-items-center text-sm text-zinc-500"><span className="inline-flex items-center gap-2"><Loader2 className="h-4 w-4 animate-spin" />Lecture du dossier Spam…</span></div>}
-        {list && !shown.length && <div className="mt-8"><Empty icon={ShieldCheck} title={list.length ? 'Aucun spam ne correspond' : 'Aucun spam'} text={list.length ? 'Modifiez la recherche.' : 'Votre dossier Spam est vide.'} /></div>}
+        {!list && !err && <div className="mt-10 grid place-items-center text-sm text-zinc-500"><span className="inline-flex items-center gap-2"><Loader2 className="h-4 w-4 animate-spin" />{F.loading}</span></div>}
+        {list && !shown.length && <div className="mt-8"><Empty icon={ShieldCheck} title={list.length ? 'Aucun résultat' : F.none} text={list.length ? 'Modifiez la recherche.' : F.noneText} /></div>}
         <div className="mt-4 space-y-2">
           {shown.map((x) => (
             <div key={x.id} className={`rounded-xl border bg-white ${open && open.id === x.id ? 'border-zinc-300 shadow-sm' : 'border-zinc-200'}`}>
               <button onClick={() => read(x)} aria-expanded={Boolean(open && open.id === x.id)} className="flex w-full items-start gap-3 p-3.5 text-left">
-                <span className="mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-full bg-red-50 text-red-600"><ShieldAlert className="h-4 w-4" /></span>
+                <span className={`mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-full ${F.rowIcon}`}><F.icon className="h-4 w-4" /></span>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
                     <span className={`truncate text-sm ${x.nonLu ? 'font-bold text-zinc-900' : 'font-medium text-zinc-700'}`}>{x.de}</span>
@@ -1982,7 +2013,8 @@ function SpamView({ api, query, onCount, onNotify, onConfirm }) {
                     </>
                   )}
                   <div className="mt-3 flex flex-wrap gap-2">
-                    <button onClick={() => act('pas', x)} className="inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-sm font-medium text-zinc-800 ring-1 ring-zinc-200 hover:bg-zinc-100"><ShieldCheck className="h-4 w-4 text-emerald-600" />Ce n’est pas un spam</button>
+                    <button onClick={() => act('pas', x)} className="inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-sm font-medium text-zinc-800 ring-1 ring-zinc-200 hover:bg-zinc-100"><ShieldCheck className="h-4 w-4 text-emerald-600" />{F.keepLabel}</button>
+                    {api.block && <button onClick={() => act('bloquer', x)} className="inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-sm font-medium text-zinc-700 hover:bg-zinc-100"><BellOff className="h-4 w-4" />Ne plus recevoir</button>}
                     <button onClick={() => act('suppr', x)} className="inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-sm font-medium text-red-600 hover:bg-red-50"><Trash2 className="h-4 w-4" />Supprimer</button>
                   </div>
                 </div>
@@ -2445,6 +2477,7 @@ export default function Clarimail() {
   const [toast, setToast] = useState(null);
   const [theme, setTheme] = useState(readTheme);
   const [spamCount, setSpamCount] = useState(0);
+  const [promoCount, setPromoCount] = useState(0);
   useEffect(() => {
     applyTheme(theme);
     try { localStorage.setItem(THEME_KEY, theme); } catch (e) { /* stockage indisponible */ }
@@ -2545,8 +2578,8 @@ export default function Clarimail() {
   const counts = useMemo(() => {
     const pending = todos.filter((a) => !a.done);
     const week = addDaysISO(todayISO(), 7);
-    return { threads: contacts.length, unread: contacts.filter(isNew).length, docs: docs.length, todo: pending.length, urgent: pending.filter((a) => a.date && a.date <= week).length, spam: spamCount, sent: sentList.length };
-  }, [contacts, docs, todos, version, spamCount, sentList]);
+    return { threads: contacts.length, unread: contacts.filter(isNew).length, docs: docs.length, todo: pending.length, urgent: pending.filter((a) => a.date && a.date <= week).length, spam: spamCount, promo: promoCount, sent: sentList.length };
+  }, [contacts, docs, todos, version, spamCount, promoCount, sentList]);
   // Nombre de nouveaux mails dans le titre de l'onglet : « Clarimail (2) »
   useEffect(() => { document.title = counts.unread > 0 ? `Clarimail (${counts.unread})` : 'Clarimail'; }, [counts.unread]);
 
@@ -2791,11 +2824,28 @@ export default function Clarimail() {
     remove: async (ids) => (live ? callN8n({ action: 'spam_supprimer', ids }) : (ids.forEach((id) => { const i = DEMO_SPAMS.findIndex((y) => y.id === id); if (i >= 0) DEMO_SPAMS.splice(i, 1); }), {})),
     empty: async () => (live ? callN8n({ action: 'spam_vider' }) : (DEMO_SPAMS.splice(0), {})),
   };
+  const demoDrop = (arr, ids) => ids.forEach((id) => { const i = arr.findIndex((y) => y.id === id); if (i >= 0) arr.splice(i, 1); });
+  const promoApi = {
+    available: spamApi.available,
+    list: async () => (live ? callN8n({ action: 'promos' }) : { spams: DEMO_PROMOS.slice() }),
+    read: async (id) => {
+      if (live) return callN8n({ action: 'promo_lire', id });
+      const x = DEMO_PROMOS.find((y) => y.id === id);
+      return { mail: { ...x, texte: `${x.extrait}\n\nVoir l’offre en ligne\n\nSe désabonner` } };
+    },
+    notSpam: async (ids) => (live ? callN8n({ action: 'promo_garder', ids }) : (demoDrop(DEMO_PROMOS, ids), { importes: 0 })),
+    remove: async (ids) => (live ? callN8n({ action: 'promo_supprimer', ids }) : (demoDrop(DEMO_PROMOS, ids), {})),
+    empty: async () => (live ? callN8n({ action: 'promo_vider' }) : (DEMO_PROMOS.splice(0), {})),
+    block: async (email) => (live ? callN8n({ action: 'promo_bloquer', email }) : (demoDrop(DEMO_PROMOS, DEMO_PROMOS.filter((y) => y.email === email).map((y) => y.id)), {})),
+  };
   // Nombre de spams dans le menu (au démarrage puis toutes les 2 minutes)
   useEffect(() => {
     if (!spamApi.available) { setSpamCount(0); return undefined; }
     let stop = false;
-    const f = async () => { try { const j = await spamApi.list(); if (!stop) setSpamCount((j.spams || []).length); } catch (e) { /* réessai plus tard */ } };
+    const f = async () => {
+      try { const j = await spamApi.list(); if (!stop) setSpamCount((j.spams || []).length); } catch (e) { /* réessai plus tard */ }
+      try { const j = await promoApi.list(); if (!stop) setPromoCount(typeof j.nonLus === 'number' ? j.nonLus : (j.spams || []).filter((x) => x.nonLu).length); } catch (e) { /* réessai plus tard */ }
+    };
     f(); const id = setInterval(f, 120000);
     return () => { stop = true; clearInterval(id); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2905,7 +2955,7 @@ export default function Clarimail() {
           <button onClick={() => setNav(true)} className="rounded-md p-1.5 text-zinc-500 hover:bg-zinc-100 md:hidden" aria-label="Ouvrir le menu"><Menu className="h-5 w-5" /></button>
           <label className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-lg border border-zinc-200 bg-zinc-50 px-3 focus-within:border-zinc-300 focus-within:bg-white focus-within:ring-2 focus-within:ring-zinc-100" style={{ minWidth: 160 }}>
             <Search className="h-4 w-4 shrink-0 text-zinc-400" />
-            <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={tab === 'contacts' ? 'Rechercher un contact, un sujet, un mot…' : tab === 'docs' ? 'Rechercher un document, un expéditeur…' : tab === 'spam' ? 'Rechercher dans le spam…' : tab === 'sent' ? 'Rechercher dans les messages envoyés…' : 'Rechercher une échéance…'} className="w-full bg-transparent text-base outline-none placeholder:text-zinc-400 sm:text-sm" />
+            <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={tab === 'contacts' ? 'Rechercher un contact, un sujet, un mot…' : tab === 'docs' ? 'Rechercher un document, un expéditeur…' : tab === 'spam' ? 'Rechercher dans le spam…' : tab === 'promo' ? 'Rechercher dans les promotions…' : tab === 'sent' ? 'Rechercher dans les messages envoyés…' : 'Rechercher une échéance…'} className="w-full bg-transparent text-base outline-none placeholder:text-zinc-400 sm:text-sm" />
             {query && <button onClick={() => setQuery('')} aria-label="Effacer la recherche"><X className="h-4 w-4 text-zinc-400" /></button>}
           </label>
           <div className="flex rounded-lg border border-zinc-200 bg-white p-0.5">
@@ -2933,8 +2983,10 @@ export default function Clarimail() {
               ? <DocsView list={docs} query={query} onPreview={setPreview} onOpenThread={openThreadOf} onNotify={notify} onDownload={downloadDocs} live={live} bulk={bulk} onFetchMissing={fetchMissing} />
               : tab === 'sent'
                 ? <SentView list={sentList} query={query} onOpen={openMessage} />
+              : tab === 'promo'
+                ? <SpamView key="promo" kind="promo" api={promoApi} query={query} onCount={setPromoCount} onNotify={notify} onConfirm={(c) => setConfirm({ ...c, run: async () => { setConfirm((x) => x && { ...x, busy: true }); try { await c.run(); } catch (e) { notify(`Action impossible : ${(e && e.message) || e}`); } setConfirm(null); } })} />
               : tab === 'spam'
-                ? <SpamView api={spamApi} query={query} onCount={setSpamCount} onNotify={notify} onConfirm={(c) => setConfirm({ ...c, run: async () => { setConfirm((x) => x && { ...x, busy: true }); try { await c.run(); } catch (e) { notify(`Action impossible : ${(e && e.message) || e}`); } setConfirm(null); } })} />
+                ? <SpamView key="spam" api={spamApi} query={query} onCount={setSpamCount} onNotify={notify} onConfirm={(c) => setConfirm({ ...c, run: async () => { setConfirm((x) => x && { ...x, busy: true }); try { await c.run(); } catch (e) { notify(`Action impossible : ${(e && e.message) || e}`); } setConfirm(null); } })} />
                 : <TodoView list={todos} query={query} onToggle={toggleAction} onOpen={openMessage} />}
         </div>
       </main>
