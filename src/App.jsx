@@ -2435,7 +2435,7 @@ const writeConfig = (c) => { try { if (c) { localStorage.setItem(CONFIG_KEY, JSO
 const SYNC_FIELDS = ['name', 'gmail', 'outlook', 'n8n'];
 let client = null; let clientKey = '';
 const getClient = (cfg) => {
-  if (!client || clientKey !== cfg.url + cfg.key) { client = createClient(cfg.url, cfg.key); clientKey = cfg.url + cfg.key; }
+  if (!client || clientKey !== cfg.url + cfg.key) { client = createClient(cfg.url, cfg.key, { auth: { flowType: 'pkce', detectSessionInUrl: true, persistSession: true } }); clientKey = cfg.url + cfg.key; }
   return client;
 };
 
@@ -2572,33 +2572,103 @@ function SettingsModal({ config, onSave, onDemo, onClose }) {
 }
 
 /* ---------- Écran de connexion ---------- */
+const appUrl = () => `${location.origin}${location.pathname}`;
+const GoogleG = () => (
+  <svg viewBox="0 0 48 48" className="h-5 w-5" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.3 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z" /><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z" /><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.3 0-9.7-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z" /><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z" /></svg>
+);
+const MicrosoftLogo = () => (
+  <svg viewBox="0 0 23 23" className="h-5 w-5" aria-hidden="true"><path fill="#f35325" d="M1 1h10v10H1z" /><path fill="#81bc06" d="M12 1h10v10H12z" /><path fill="#05a6f0" d="M1 12h10v10H1z" /><path fill="#ffba08" d="M12 12h10v10H12z" /></svg>
+);
 function LoginScreen({ config, onSettings, onDemo }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState('');
   const [err, setErr] = useState('');
-  const submit = async (e) => {
-    e.preventDefault(); setBusy(true); setErr('');
-    const { error } = await getClient(config).auth.signInWithPassword({ email: email.trim(), password });
-    setBusy(false);
-    if (error) setErr(error.message === 'Invalid login credentials' ? 'E-mail ou mot de passe incorrect.' : /fetch|network/i.test(error.message) ? 'Supabase est injoignable depuis cette page. Vérifiez l’URL du projet ; sur claude.ai, utilisez plutôt la version hébergée sur GitHub Pages.' : error.message);
+  const [info, setInfo] = useState('');
+  const [withPassword, setWithPassword] = useState(false);
+  const oauth = async (provider, label) => {
+    setBusy(provider); setErr(''); setInfo('');
+    const { error } = await getClient(config).auth.signInWithOAuth({ provider, options: { redirectTo: appUrl(), queryParams: provider === 'google' ? { prompt: 'select_account' } : { prompt: 'select_account' } } });
+    if (error) {
+      setBusy('');
+      setErr(/not enabled|unsupported provider/i.test(error.message) ? `La connexion avec ${label} n’est pas encore activée dans Supabase (voir le guide). En attendant, utilisez « Se connecter avec un mot de passe ».` : error.message);
+    }
   };
+  const submit = async (e) => {
+    e.preventDefault(); setBusy('password'); setErr(''); setInfo('');
+    const { error } = await getClient(config).auth.signInWithPassword({ email: email.trim(), password });
+    setBusy('');
+    if (error) setErr(error.message === 'Invalid login credentials' ? 'E-mail ou mot de passe incorrect. Utilisez « Mot de passe oublié » pour en choisir un nouveau.' : /fetch|network/i.test(error.message) ? 'Supabase est injoignable depuis cette page. Vérifiez l’URL du projet ; sur claude.ai, utilisez plutôt la version hébergée sur GitHub Pages.' : error.message);
+  };
+  const forgot = async () => {
+    if (!/^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i.test(email.trim())) { setErr('Tapez d’abord votre adresse e-mail ci-dessus.'); return; }
+    setBusy('reset'); setErr(''); setInfo('');
+    const { error } = await getClient(config).auth.resetPasswordForEmail(email.trim(), { redirectTo: appUrl() });
+    setBusy('');
+    if (error) setErr(error.message); else setInfo(`Un lien pour choisir un nouveau mot de passe vient d’être envoyé à ${email.trim()}. Ouvrez-le sur cet appareil.`);
+  };
+  const big = 'inline-flex h-12 w-full items-center justify-center gap-3 rounded-xl border text-[15px] font-semibold transition-colors disabled:opacity-60';
   return (
     <div className="grid min-h-dvh place-items-center bg-zinc-50 p-4 font-sans text-zinc-900 antialiased" style={{ paddingTop: 'max(1rem, env(safe-area-inset-top))', paddingBottom: 'max(1rem, env(safe-area-inset-bottom))' }}>
-      <form onSubmit={submit} className="w-full max-w-sm rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm">
+      <div className="w-full max-w-sm rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm">
         <div className="flex items-center gap-2.5"><Logo /><div className="text-lg font-semibold">Clarimail</div></div>
         <h1 className="mt-5 text-xl font-semibold tracking-tight">Connexion</h1>
-        <p className="mt-1 text-sm text-zinc-500">{DEFAULT_CONFIG ? 'Connectez-vous avec votre compte Clarimail : vos mails, réglages et service sont retrouvés automatiquement, sur ordinateur comme sur téléphone.' : 'Utilisez le compte créé dans Supabase > Authentication > Users.'}</p>
-        <label htmlFor="login-email" className="mt-4 block text-sm font-medium text-zinc-700">E-mail</label>
-        <input id="login-email" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="username" className="mt-1 h-10 w-full rounded-lg border border-zinc-200 px-3 text-base outline-none focus:border-zinc-400 focus:ring-2 focus:ring-zinc-200 sm:text-sm" />
-        <label htmlFor="login-pass" className="mt-3 block text-sm font-medium text-zinc-700">Mot de passe</label>
-        <input id="login-pass" type="password" required value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" className="mt-1 h-10 w-full rounded-lg border border-zinc-200 px-3 text-base outline-none focus:border-zinc-400 focus:ring-2 focus:ring-zinc-200 sm:text-sm" />
+        <p className="mt-1 text-sm text-zinc-500">Choisissez votre messagerie : vous serez redirigé vers sa page de connexion.</p>
+
+        <div className="mt-5 space-y-2.5">
+          <button type="button" onClick={() => oauth('google', 'Google')} disabled={Boolean(busy)} className={`${big} border-zinc-300 bg-white text-zinc-900 hover:bg-zinc-50`}>
+            {busy === 'google' ? <Loader2 className="h-5 w-5 animate-spin" /> : <GoogleG />}Continuer avec Google (Gmail)
+          </button>
+          <button type="button" onClick={() => oauth('azure', 'Microsoft')} disabled={Boolean(busy)} className={`${big} border-zinc-300 bg-white text-zinc-900 hover:bg-zinc-50`}>
+            {busy === 'azure' ? <Loader2 className="h-5 w-5 animate-spin" /> : <MicrosoftLogo />}Continuer avec Microsoft (Outlook)
+          </button>
+          {!withPassword && (
+            <button type="button" onClick={() => setWithPassword(true)} disabled={Boolean(busy)} className={`${big} border-zinc-200 bg-zinc-50 text-zinc-700 hover:bg-zinc-100`}>
+              <Mail className="h-5 w-5" />Autre : e-mail et mot de passe
+            </button>
+          )}
+        </div>
+
+        {withPassword && (
+          <form onSubmit={submit} className="mt-4 border-t border-zinc-200 pt-4">
+            <label htmlFor="login-email" className="block text-sm font-medium text-zinc-700">E-mail</label>
+            <input id="login-email" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="username" className="mt-1 h-11 w-full rounded-lg border border-zinc-200 px-3 text-base outline-none focus:border-zinc-400 focus:ring-2 focus:ring-zinc-200" />
+            <label htmlFor="login-pass" className="mt-3 block text-sm font-medium text-zinc-700">Mot de passe</label>
+            <input id="login-pass" type="password" required value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" className="mt-1 h-11 w-full rounded-lg border border-zinc-200 px-3 text-base outline-none focus:border-zinc-400 focus:ring-2 focus:ring-zinc-200" />
+            <button type="submit" disabled={Boolean(busy)} className="mt-4 inline-flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-zinc-900 text-sm font-medium text-white hover:bg-zinc-800 disabled:opacity-60">{busy === 'password' && <Loader2 className="h-4 w-4 animate-spin" />}Se connecter</button>
+            <button type="button" onClick={forgot} disabled={Boolean(busy)} className="mt-2 w-full text-center text-sm text-zinc-600 hover:text-zinc-900 hover:underline">{busy === 'reset' ? 'Envoi…' : 'Mot de passe oublié ?'}</button>
+          </form>
+        )}
         {err && <p className="mt-3 flex gap-2 rounded-lg bg-red-50 p-2.5 text-sm text-red-700"><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />{err}</p>}
-        <button type="submit" disabled={busy} className="mt-5 inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-zinc-900 text-sm font-medium text-white hover:bg-zinc-800 disabled:opacity-60">{busy && <Loader2 className="h-4 w-4 animate-spin" />}Se connecter</button>
-        <div className="mt-4 flex justify-between text-sm">
+        {info && <p className="mt-3 flex gap-2 rounded-lg bg-emerald-50 p-2.5 text-sm text-emerald-700"><CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />{info}</p>}
+        <div className="mt-5 flex justify-between text-sm">
           <button type="button" onClick={onSettings} className="text-zinc-600 hover:text-zinc-900 hover:underline">{DEFAULT_CONFIG ? 'Réglages avancés' : 'Modifier la connexion'}</button>
           <button type="button" onClick={onDemo} className="text-zinc-600 hover:text-zinc-900 hover:underline">Voir la démo</button>
         </div>
+      </div>
+    </div>
+  );
+}
+// Après le lien « mot de passe oublié » : choisir le nouveau mot de passe
+function NewPasswordModal({ config, onDone }) {
+  const [pw, setPw] = useState(''); const [pw2, setPw2] = useState(''); const [err, setErr] = useState(''); const [busy, setBusy] = useState(false);
+  const save = async (e) => {
+    e.preventDefault();
+    if (pw.length < 8) { setErr('8 caractères minimum.'); return; }
+    if (pw !== pw2) { setErr('Les deux mots de passe sont différents.'); return; }
+    setBusy(true);
+    const { error } = await getClient(config).auth.updateUser({ password: pw });
+    setBusy(false);
+    if (error) setErr(error.message); else onDone();
+  };
+  return (
+    <div className="fixed inset-0 z-[70] grid place-items-center bg-black bg-opacity-40 p-4">
+      <form onSubmit={save} className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-2xl">
+        <h2 className="text-lg font-semibold text-zinc-900">Nouveau mot de passe</h2>
+        <input type="password" autoFocus value={pw} onChange={(e) => setPw(e.target.value)} autoComplete="new-password" placeholder="Nouveau mot de passe" aria-label="Nouveau mot de passe" className="mt-4 h-11 w-full rounded-lg border border-zinc-200 px-3 text-base outline-none focus:ring-2 focus:ring-zinc-200" />
+        <input type="password" value={pw2} onChange={(e) => setPw2(e.target.value)} autoComplete="new-password" placeholder="Confirmer" aria-label="Confirmer le mot de passe" className="mt-2 h-11 w-full rounded-lg border border-zinc-200 px-3 text-base outline-none focus:ring-2 focus:ring-zinc-200" />
+        {err && <p className="mt-2 text-sm text-red-700">{err}</p>}
+        <button type="submit" disabled={busy} className="mt-4 h-11 w-full rounded-lg bg-zinc-900 text-sm font-medium text-white disabled:opacity-60">{busy ? 'Enregistrement…' : 'Enregistrer'}</button>
       </form>
     </div>
   );
@@ -2631,6 +2701,7 @@ export default function Clarimail() {
   const [adding, setAdding] = useState(false);
   const [toast, setToast] = useState(null);
   const [theme, setTheme] = useState(readTheme);
+  const [recovery, setRecovery] = useState(false);
   const [spamCount, setSpamCount] = useState(0);
   const [promoCount, setPromoCount] = useState(0);
   const [trashCount, setTrashCount] = useState(0);
@@ -2681,7 +2752,7 @@ export default function Clarimail() {
     const sb = getClient(config);
     let alive = true;
     sb.auth.getSession().then(({ data }) => { if (alive) { setSession(data.session); setAuthReady(true); } });
-    const { data: sub } = sb.auth.onAuthStateChange((_e, s) => { if (alive) setSession(s); });
+    const { data: sub } = sb.auth.onAuthStateChange((ev, s) => { if (!alive) return; setSession(s); if (ev === 'PASSWORD_RECOVERY') setRecovery(true); });
     return () => { alive = false; sub.subscription.unsubscribe(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [config ? `${config.url}|${config.key}` : '']);
@@ -3244,6 +3315,7 @@ export default function Clarimail() {
       {confirm && <ConfirmDialog title={confirm.title} text={confirm.text} label={confirm.label} busy={confirm.busy} onConfirm={confirm.run} onCancel={() => setConfirm(null)} />}
       {adding && <AddAccountModal live={live} onClose={() => setAdding(false)} onAdd={addAccount} />}
       {settings && <SettingsModal config={config} onSave={saveConfig} onDemo={goDemo} onClose={() => setSettings(false)} />}
+      {recovery && <NewPasswordModal config={config} onDone={() => { setRecovery(false); notify('Mot de passe enregistré'); }} />}
       {forwarding && <ForwardModal c={forwarding.c} m={forwarding.m} api={forwardApi} onNotify={notify} onClose={() => setForwarding(null)} />}
       {compose && <NewMailModal api={newMailApi} initial={compose} onNotify={notify} onClose={() => setCompose(null)} />}
       {askN8n && <N8nModal initial={config && config.n8n} onSave={saveN8nAddress} onClose={() => setAskN8n(null)} />}
