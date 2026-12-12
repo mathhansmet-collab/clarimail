@@ -4,7 +4,7 @@ import {
   PanelRightClose, PanelRightOpen, Menu, Receipt, FileSignature, FileSpreadsheet, LayoutGrid, List,
   MessageSquare, CheckCircle2, Plus, ArrowUpRight, Inbox, Image as ImageIcon, History, Loader2,
   Settings, LogOut, AlertTriangle, Database, ExternalLink,
-  ListChecks, Circle, Download, ArrowUpDown, ChevronDown, Trash2, MoreHorizontal, Reply, Copy, Moon, Sun, Monitor, LayoutList, Rows3, SquarePen, ShieldAlert, ShieldCheck, Forward, Phone, Globe, MapPin, Link2, Tag, BellOff, Undo2, Folder, FolderOpen, ChevronRight, LogIn,
+  ListChecks, Circle, Download, ArrowUpDown, ChevronDown, Trash2, MoreHorizontal, Reply, Copy, Moon, Sun, Monitor, LayoutList, Rows3, SquarePen, ShieldAlert, ShieldCheck, Forward, Phone, Globe, MapPin, Link2, Archive, ArchiveRestore, Wallet, Newspaper, Tag, BellOff, Undo2, Folder, FolderOpen, ChevronRight, LogIn,
 } from 'lucide-react';
 import { createClient } from '@supabase/supabase-js';
 
@@ -852,6 +852,11 @@ function Thread({ c, highlight, activeMsg, onBack, onAttachments, onCategory, on
                   <ShieldAlert className="h-4 w-4" />Signaler comme spam
                 </button>
               )}
+              {reply && reply.archive && (
+                <button role="menuitem" onClick={() => { setMenu(false); reply.archive([c], !isArchived(c)); }} className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-sm text-zinc-800 hover:bg-zinc-100">
+                  {isArchived(c) ? <><ArchiveRestore className="h-4 w-4" />Remettre dans les discussions</> : <><Archive className="h-4 w-4" />Archiver la discussion</>}
+                </button>
+              )}
               <button role="menuitem" onClick={() => { setMenu(false); onDeleteThread(c); }} className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-sm text-red-600 hover:bg-red-50">
                 <Trash2 className="h-4 w-4" />Supprimer toute la discussion
               </button>
@@ -972,6 +977,30 @@ const FOLD_KEY = 'clarimail-categories-repliees';
 const readFold = () => { try { return JSON.parse(localStorage.getItem(FOLD_KEY)) || {}; } catch (e) { return {}; } };
 const VIEW_KEY = 'clarimail-vue-contacts-v2'; // par défaut : les plus récents en premier
 
+/* Archives : fil masqué jusqu'au prochain message reçu (comme Gmail). Mémorisé et synchronisé entre appareils. */
+const ARCH_KEY = 'clarimail-archives';
+const ARCHIVES = (() => { try { return JSON.parse(localStorage.getItem(ARCH_KEY)) || {}; } catch (e) { return {}; } })();
+const saveArchives = () => { try { localStorage.setItem(ARCH_KEY, JSON.stringify(ARCHIVES)); } catch (e) { /* stockage indisponible */ } };
+const isArchived = (c) => { const a = ARCHIVES[c.id]; return Boolean(a) && !(new Date(lastMsg(c).date) > new Date(a)); };
+/* Filtres transverses (tuiles du haut) */
+const NEWS_FROM = /(^|[._-])(no-?reply|ne-?pas-?repondre|newsletters?|news|info|infos|marketing|mailing|promo|offres?|hello|bonjour|actu|communication)([._-]|@)/i;
+const NEWS_TEXT = /d[ée]sinscri|d[ée]sabonn|unsubscribe|ne (plus|souhaitez plus) recevoir|g[ée]rer (vos|mes) (pr[ée]f[ée]rences|abonnements)|voir (ce mail|la version) en ligne/i;
+const FIN_TEXT = /factur|re[çc]u\b|\brib\b|paiement|pay[ée]|pr[ée]l[èe]vement|remboursement|virement|avoir\b|quittance|[ée]ch[ée]ancier|relev[ée] de compte|montant/i;
+const SMART = [
+  { id: 'todo', label: 'À faire', icon: ListChecks, dot: 'bg-amber-500', test: (c) => ACTIONS.some((a) => a.contactId === c.id && !a.done) },
+  { id: 'pj', label: 'Pièces jointes', icon: Paperclip, dot: 'bg-zinc-500', test: (c) => c.messages.some((m) => (m.attachments || []).length) },
+  { id: 'news', label: 'Newsletters', icon: Newspaper, dot: 'bg-violet-500', test: (c) => NEWS_FROM.test(String(c.email || '')) || c.messages.some((m) => m.from === 'them' && NEWS_TEXT.test(`${m.text || ''}\n${m.signature || ''}`)) },
+  { id: 'fin', label: 'Finances', icon: Wallet, dot: 'bg-emerald-500', test: (c) => ['Factures', 'Banque'].includes(c.category) || c.messages.some((m) => FIN_TEXT.test(m.subject || '')) || DOCUMENTS.some((d) => d.contactId === c.id && ['Factures', 'Reçus'].includes(d.type)) },
+];
+function SmartTile({ f, n, active, onClick }) {
+  const Icon = f.icon;
+  return (
+    <button onClick={onClick} aria-pressed={active} className={`flex min-w-[7.5rem] shrink-0 items-center gap-2 rounded-lg border px-2.5 py-2 text-left transition-colors sm:min-w-0 sm:shrink ${active ? 'border-blue-600 bg-blue-600 text-white shadow-sm' : `border-zinc-200 bg-white hover:border-zinc-300 ${n ? '' : 'opacity-50'}`}`}>
+      <span className={`grid h-7 w-7 shrink-0 place-items-center rounded-md ${active ? 'bg-white/20 text-white' : 'bg-zinc-100 text-zinc-600'}`}><Icon className="h-4 w-4" /></span>
+      <span className="min-w-0"><span className={`block truncate text-xs font-medium ${active ? 'text-blue-50' : 'text-zinc-600'}`}>{f.label}</span><span className={`block text-base font-semibold leading-tight tabular-nums ${active ? 'text-white' : 'text-zinc-900'}`}>{n}</span></span>
+    </button>
+  );
+}
 function CategoryTile({ k, list, active, onClick }) {
   const fresh = list.filter(isNew).length;
   const last = list.length ? list.reduce((a, b) => (lastMsg(a).date > lastMsg(b).date ? a : b)) : null;
@@ -990,18 +1019,25 @@ function CategoryTile({ k, list, active, onClick }) {
 function ContactsView({ list, query, selected, highlight, activeMsg, onSelect, onAttachments, onCategory, onDeleteMessage, onDeleteThread, reply, onDownload, onNotify }) {
   const [cat, setCat] = useState('Tous');
   const [unread, setUnread] = useState(false);
+  const [smart, setSmart] = useState(null);
+  const [showArch, setShowArch] = useState(false);
   const [grouped, setGrouped] = useState(() => { try { return localStorage.getItem(VIEW_KEY) === 'categories'; } catch (e) { return false; } });
   const [fold, setFold] = useState(readFold);
   useEffect(() => { try { localStorage.setItem(VIEW_KEY, grouped ? 'categories' : 'liste'); } catch (e) { /* stockage indisponible */ } }, [grouped]);
   const toggleFold = (k) => setFold((f) => { const n = { ...f, [k]: !f[k] }; try { localStorage.setItem(FOLD_KEY, JSON.stringify(n)); } catch (e) { /* stockage indisponible */ } return n; });
   const q = norm(query);
-  const searched = list.filter((c) => !q || haystack(c).includes(q));
-  const filtered = searched.filter((c) => (cat === 'Tous' || catOf(c) === cat) && (!unread || isNew(c) || c.id === selected)).sort((a, b) => lastMsg(b).date.localeCompare(lastMsg(a).date));
+  const archivedCount = list.filter(isArchived).length;
+  const searched = list.filter((c) => (showArch ? isArchived(c) : !isArchived(c) || c.id === selected) && (!q || haystack(c).includes(q)));
+  const smartF = SMART.find((f) => f.id === smart);
+  const filtered = searched.filter((c) => (cat === 'Tous' || catOf(c) === cat) && (!smartF || smartF.test(c)) && (!unread || isNew(c) || c.id === selected)).sort((a, b) => lastMsg(b).date.localeCompare(lastMsg(a).date));
   const sel = selected ? list.find((c) => c.id === selected) : null;
   const keys = [...CATEGORIES.filter((k) => k !== 'Tous'), ...(searched.some((c) => catOf(c) === NO_CAT) ? [NO_CAT] : [])];
   const byCat = (k, arr) => arr.filter((c) => catOf(c) === k);
   const card = (c, hideCat) => <ContactCard key={c.id} c={c} hideCat={hideCat} active={sel && sel.id === c.id} onClick={() => onSelect(c.id, null)} />;
-  const showGroups = grouped && cat === 'Tous';
+  const showGroups = grouped && cat === 'Tous' && !smart;
+  const filtering = cat !== 'Tous' || unread || smart || showArch;
+  const reset = () => { setCat('Tous'); setUnread(false); setSmart(null); setShowArch(false); };
+  const newsRead = smart === 'news' ? filtered.filter((c) => !isNew(c) && !isArchived(c)) : [];
 
   return (
     <div className="flex h-full min-h-0 min-w-0">
@@ -1017,13 +1053,22 @@ function ContactsView({ list, query, selected, highlight, activeMsg, onSelect, o
               <button onClick={() => setGrouped(false)} aria-pressed={!grouped} title="Liste chronologique" className={`grid h-7 w-7 place-items-center rounded-md ${!grouped ? 'bg-zinc-900 text-white' : 'text-zinc-500 hover:text-zinc-900'}`}><LayoutList className="h-4 w-4" /></button>
             </div>
           </div>
-          <div className="-mx-4 mt-3 flex gap-1.5 overflow-x-auto px-4 pb-1 sm:mx-0 sm:grid sm:grid-cols-3 sm:overflow-visible sm:px-0 sm:pb-0">
+          <div role="group" aria-label="Filtres rapides" className="-mx-4 mt-3 flex gap-1.5 overflow-x-auto px-4 pb-1 sm:mx-0 sm:grid sm:grid-cols-2 sm:overflow-visible sm:px-0 sm:pb-0">
+            {SMART.map((f) => <SmartTile key={f.id} f={f} n={searched.filter(f.test).length} active={smart === f.id} onClick={() => setSmart(smart === f.id ? null : f.id)} />)}
+          </div>
+          <div className="-mx-4 mt-1.5 flex gap-1.5 overflow-x-auto px-4 pb-1 sm:mx-0 sm:grid sm:grid-cols-3 sm:overflow-visible sm:px-0 sm:pb-0">
             {keys.map((k) => <CategoryTile key={k} k={k} list={byCat(k, searched)} active={cat === k} onClick={() => setCat(cat === k ? 'Tous' : k)} />)}
           </div>
           <div className="mt-2 flex flex-wrap items-center gap-1.5">
             <Pill active={unread} onClick={() => setUnread((v) => !v)} count={searched.filter(isNew).length}><span className="h-1.5 w-1.5 rounded-full bg-blue-600" />Non lus</Pill>
-            {cat !== 'Tous' && <button onClick={() => setCat('Tous')} className="inline-flex h-8 items-center gap-1 rounded-full px-2.5 text-sm font-medium text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"><X className="h-3.5 w-3.5" />Toutes les catégories</button>}
+            {(archivedCount > 0 || showArch) && <Pill active={showArch} onClick={() => setShowArch((v) => !v)} count={archivedCount}><Archive className="h-3.5 w-3.5" />Archivés</Pill>}
+            {filtering && <button onClick={reset} className="inline-flex h-8 items-center gap-1 rounded-full border border-zinc-300 bg-white px-3 text-sm font-semibold text-zinc-700 hover:bg-zinc-100 hover:text-zinc-900"><X className="h-3.5 w-3.5" />Réinitialiser</button>}
           </div>
+          {smart === 'news' && reply && reply.archive && (
+            <button onClick={() => reply.archive(newsRead, true)} disabled={!newsRead.length} className="mt-2 inline-flex h-9 w-full items-center justify-center gap-2 rounded-lg bg-violet-600 text-sm font-semibold text-white hover:bg-violet-700 disabled:bg-zinc-200 disabled:text-zinc-500">
+              🧹 {newsRead.length ? `Archiver toutes les newsletters lues (${newsRead.length})` : 'Aucune newsletter lue à archiver'}
+            </button>
+          )}
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-24 md:pb-6">
           {showGroups ? keys.map((k) => {
@@ -1045,7 +1090,7 @@ function ContactsView({ list, query, selected, highlight, activeMsg, onSelect, o
               </section>
             );
           }) : <div className="space-y-2">{filtered.map((c) => card(c, cat !== 'Tous'))}</div>}
-          {!filtered.length && <Empty icon={Inbox} title={unread ? 'Tout est lu' : 'Aucun fil trouvé'} text={unread ? 'Aucun nouveau message depuis votre dernière visite.' : 'Changez de catégorie ou de messagerie, ou modifiez la recherche.'} />}
+          {!filtered.length && <Empty icon={Inbox} title={showArch ? 'Aucun fil archivé' : unread ? 'Tout est lu' : 'Aucun fil trouvé'} text={showArch ? 'Les fils archivés réapparaissent dès qu’un nouveau message arrive.' : unread ? 'Aucun nouveau message depuis votre dernière visite.' : 'Changez de filtre ou de messagerie, ou modifiez la recherche.'} />}
         </div>
       </div>
       <div className={`min-h-0 min-w-0 flex-1 ${sel ? 'block' : 'hidden xl:block'}`}>
@@ -2876,6 +2921,10 @@ export default function Clarimail() {
     const meta = (session.user && session.user.user_metadata && session.user.user_metadata.clarimail) || {};
     if (!syncedRef.current) {
       syncedRef.current = true;
+      if (meta.archives && typeof meta.archives === 'object') {
+        Object.entries(meta.archives).forEach(([id, d]) => { if (!ARCHIVES[id] || d > ARCHIVES[id]) ARCHIVES[id] = d; });
+        saveArchives(); setVersion((v) => v + 1);
+      }
       const merged = { ...config };
       let changed = false;
       SYNC_FIELDS.forEach((k) => { if (!merged[k] && meta[k]) { merged[k] = meta[k]; changed = true; } });
@@ -3260,7 +3309,19 @@ export default function Clarimail() {
     from: live ? (config.gmail || 'votre Gmail') : ME.gmail,
     send: async (m, f) => { if (live) await callN8n({ action: 'transferer', provider_message_id: m.providerId, a: f.a, cc: f.cc, texte: f.texte, pieces: f.pieces || [] }); else await new Promise((r) => setTimeout(r, 400)); },
   };
+  const archiveThreads = (list, on) => {
+    if (!list.length) return;
+    list.forEach((c) => { if (on) ARCHIVES[c.id] = lastMsg(c).date; else delete ARCHIVES[c.id]; });
+    saveArchives(); setVersion((v) => v + 1);
+    if (on && list.some((c) => c.id === selected)) select(null, null);
+    notify(on ? `${list.length} discussion${list.length > 1 ? 's archivées' : ' archivée'} · retrouvez-les via « Archivés »` : 'Discussion remise dans la liste');
+    if (config && session) {
+      const meta = (session.user && session.user.user_metadata && session.user.user_metadata.clarimail) || {};
+      getClient(config).auth.updateUser({ data: { clarimail: { ...meta, archives: { ...ARCHIVES } } } }).catch(() => {});
+    }
+  };
   const replyApi = {
+    archive: archiveThreads,
     live,
     canForward: (m) => !live || (isAppsScript(config && config.n8n) && Boolean(m.providerId)),
     forward: (c, m) => setForwarding({ c, m }),
