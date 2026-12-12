@@ -592,7 +592,7 @@ function ContactCard({ c, active, onClick, hideCat }) {
   const last = lastMsg(c);
   const fresh = isNew(c);
   return (
-    <button onClick={onClick} className={`w-full rounded-xl border p-3.5 text-left transition-all ${active ? 'border-blue-300 bg-blue-50 ring-1 ring-blue-200' : fresh ? 'border-blue-200 bg-white shadow-sm hover:border-blue-300' : 'border-zinc-200 bg-white hover:border-zinc-300 hover:shadow-sm'}`}>
+    <button id={`card-${c.id}`} onClick={onClick} className={`w-full scroll-mt-24 rounded-xl border p-3.5 text-left transition-all ${active ? 'border-blue-300 bg-blue-50 ring-1 ring-blue-200' : fresh ? 'border-blue-200 bg-white shadow-sm hover:border-blue-300' : 'border-zinc-200 bg-white hover:border-zinc-300 hover:shadow-sm'}`}>
       <div className="flex items-start gap-3">
         <Avatar c={c} />
         <div className="min-w-0 flex-1">
@@ -997,6 +997,9 @@ const SMART = [
   { id: 'news', label: 'Newsletters', icon: Newspaper, dot: 'bg-violet-500', test: (c) => NEWS_FROM.test(String(c.email || '')) || c.messages.some((m) => m.from === 'them' && NEWS_TEXT.test(`${m.text || ''}\n${m.signature || ''}`)) },
   { id: 'fin', label: 'Finances', icon: Wallet, dot: 'bg-emerald-500', test: (c) => ['Factures', 'Banque'].includes(c.category) || c.messages.some((m) => FIN_TEXT.test(m.subject || '')) || DOCUMENTS.some((d) => d.contactId === c.id && ['Factures', 'Reçus'].includes(d.type)) },
 ];
+// Raccourcis clavier : ignorés pendant la saisie, avec Ctrl/Cmd/Alt ou quand une fenêtre est ouverte
+const isTyping = (t) => Boolean(t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)));
+const dialogOpen = () => Boolean(document.querySelector('[role="dialog"], [role="alertdialog"]'));
 function SmartTile({ f, n, active, onClick }) {
   const Icon = f.icon;
   return (
@@ -1043,6 +1046,32 @@ function ContactsView({ list, query, selected, highlight, activeMsg, onSelect, o
   const filtering = cat !== 'Tous' || unread || smart || showArch;
   const reset = () => { setCat('Tous'); setUnread(false); setSmart(null); setShowArch(false); };
   const newsRead = smart === 'news' ? filtered.filter((c) => !isNew(c) && !isArchived(c)) : [];
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || isTyping(e.target) || dialogOpen()) return;
+      const k = e.key.toLowerCase();
+      const i = sel ? filtered.findIndex((c) => c.id === sel.id) : -1;
+      if (k === 'j' || k === 'k') {
+        e.preventDefault();
+        if (!filtered.length) return;
+        const n = i < 0 ? 0 : Math.max(0, Math.min(filtered.length - 1, i + (k === 'j' ? 1 : -1)));
+        const c = filtered[n];
+        onSelect(c.id, null);
+        setTimeout(() => { const el = document.getElementById(`card-${c.id}`); if (el) el.scrollIntoView({ block: 'nearest' }); }, 30);
+      } else if (k === 'e' && sel && reply && reply.archive) {
+        e.preventDefault();
+        const on = !isArchived(sel);
+        const next = on ? filtered[i + 1] || filtered[i - 1] : null;
+        reply.archive([sel], on);
+        if (next) onSelect(next.id, null);
+      } else if (k === 'r' && sel) {
+        e.preventDefault();
+        window.dispatchEvent(new CustomEvent('clarimail:repondre', { detail: { contactId: sel.id } }));
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
 
   return (
     <div className="flex h-full min-h-0 min-w-0">
@@ -3398,6 +3427,28 @@ export default function Clarimail() {
       } catch (e) { setConfirm(null); notify(`Signalement impossible : ${(e && e.message) || e}`); }
     },
   });
+  const searchRef = useRef(null);
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const typing = isTyping(e.target);
+      if (e.key === 'Escape') {
+        if (typing) { if (e.target === searchRef.current) e.target.blur(); return; }
+        if (dialogOpen() || compose || forwarding || settings || askN8n || recovery || confirm || preview) return;
+        if (side) setSide(null);
+        else if (nav) setNav(false);
+        else if (assistant && !wide) toggleAssistant(false);
+        else if (tab === 'contacts' && selected) select(null, null);
+        else if (assistant) toggleAssistant(false);
+        return;
+      }
+      if (typing || dialogOpen()) return;
+      if (e.key === '/') { e.preventDefault(); if (searchRef.current) { searchRef.current.focus(); searchRef.current.select(); } }
+      else if (e.key === '?') notify('⌨️ Raccourcis : J / K discussion suivante / précédente · E archiver · R répondre · / rechercher · Échap fermer');
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
   const assistantThread = tab === 'contacts' && selected ? contactById(selected) || null : null;
   const replyFromAssistant = (c) => { if (!wide) toggleAssistant(false); setTimeout(() => window.dispatchEvent(new CustomEvent('clarimail:repondre', { detail: { contactId: c.id } })), 50); };
   const assistantAi = live && isAppsScript(config && config.n8n) ? async (p) => { const j = await callN8n({ action: 'chercher', ...p }); if (!j.texte) throw new Error('vide'); return j.texte; } : null;
@@ -3503,7 +3554,7 @@ export default function Clarimail() {
           <button onClick={() => setNav(true)} className="rounded-md p-1.5 text-zinc-500 hover:bg-zinc-100 md:hidden" aria-label="Ouvrir le menu"><Menu className="h-5 w-5" /></button>
           <label className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-lg border border-zinc-200 bg-zinc-50 px-3 focus-within:border-zinc-300 focus-within:bg-white focus-within:ring-2 focus-within:ring-zinc-100" style={{ minWidth: 160 }}>
             <Search className="h-4 w-4 shrink-0 text-zinc-400" />
-            <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={tab === 'contacts' ? 'Rechercher un contact, un sujet, un mot…' : tab === 'docs' ? 'Rechercher un document, un expéditeur…' : tab === 'spam' ? 'Rechercher dans le spam…' : tab === 'promo' ? 'Rechercher dans les promotions…' : tab === 'trash' ? 'Rechercher dans la corbeille…' : tab === 'sent' ? 'Rechercher dans les messages envoyés…' : 'Rechercher une échéance…'} className="w-full bg-transparent text-base outline-none placeholder:text-zinc-400 sm:text-sm" />
+            <input ref={searchRef} aria-keyshortcuts="/" value={query} onChange={(e) => setQuery(e.target.value)} placeholder={tab === 'contacts' ? 'Rechercher un contact, un sujet, un mot…' : tab === 'docs' ? 'Rechercher un document, un expéditeur…' : tab === 'spam' ? 'Rechercher dans le spam…' : tab === 'promo' ? 'Rechercher dans les promotions…' : tab === 'trash' ? 'Rechercher dans la corbeille…' : tab === 'sent' ? 'Rechercher dans les messages envoyés…' : 'Rechercher une échéance…'} className="w-full bg-transparent text-base outline-none placeholder:text-zinc-400 sm:text-sm" />
             {query && <button onClick={() => setQuery('')} aria-label="Effacer la recherche"><X className="h-4 w-4 text-zinc-400" /></button>}
           </label>
           <button onClick={() => toggleAssistant()} aria-pressed={assistant} title={assistant ? 'Replier l’assistant IA' : 'Ouvrir l’assistant IA'}
