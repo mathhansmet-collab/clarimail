@@ -588,11 +588,17 @@ function Sidebar({ tab, setTab, counts, accounts, scan, onScan, onAdd, onClose, 
 /* =========================================================================
    Onglet 1 — Contacts & Discussions
    ========================================================================= */
-function ContactCard({ c, active, onClick, hideCat }) {
+function ContactCard({ c, active, onClick, hideCat, checked, selecting, onCheck }) {
   const last = lastMsg(c);
   const fresh = isNew(c);
   return (
-    <button id={`card-${c.id}`} onClick={onClick} className={`w-full scroll-mt-24 rounded-xl border p-3.5 text-left transition-all ${active ? 'border-blue-300 bg-blue-50 ring-1 ring-blue-200' : fresh ? 'border-blue-200 bg-white shadow-sm hover:border-blue-300' : 'border-zinc-200 bg-white hover:border-zinc-300 hover:shadow-sm'}`}>
+    <div className="group relative">
+    {onCheck && (
+      <label title={checked ? 'Désélectionner' : 'Sélectionner'} className={`absolute left-3.5 top-3.5 z-10 grid h-10 w-10 cursor-pointer place-items-center rounded-full transition-opacity ${checked || selecting ? 'bg-white opacity-100 ring-1 ring-zinc-300' : 'opacity-0 group-hover:bg-white group-hover:opacity-100 group-hover:ring-1 group-hover:ring-zinc-300 focus-within:bg-white focus-within:opacity-100'}`}>
+        <input type="checkbox" checked={Boolean(checked)} onChange={() => onCheck(c.id)} aria-label={`Sélectionner la discussion avec ${c.name}`} className="h-5 w-5 cursor-pointer accent-blue-600" />
+      </label>
+    )}
+    <button id={`card-${c.id}`} onClick={onClick} className={`w-full scroll-mt-24 rounded-xl border p-3.5 text-left transition-all ${checked ? 'border-blue-400 bg-blue-50 ring-1 ring-blue-300' : active ? 'border-blue-300 bg-blue-50 ring-1 ring-blue-200' : fresh ? 'border-blue-200 bg-white shadow-sm hover:border-blue-300' : 'border-zinc-200 bg-white hover:border-zinc-300 hover:shadow-sm'}`}>
       <div className="flex items-start gap-3">
         <Avatar c={c} />
         <div className="min-w-0 flex-1">
@@ -614,6 +620,7 @@ function ContactCard({ c, active, onClick, hideCat }) {
         <span className="ml-auto inline-flex items-center gap-1 text-xs text-zinc-500"><MessageSquare className="h-3.5 w-3.5" />{c.messages.length}</span>
       </div>
     </button>
+    </div>
   );
 }
 
@@ -1028,8 +1035,9 @@ function CategoryTile({ k, list, active, onClick }) {
   );
 }
 
-function ContactsView({ list, query, selected, highlight, activeMsg, onSelect, onAttachments, onCategory, onDeleteMessage, onDeleteThread, reply, onDownload, onNotify }) {
+function ContactsView({ list, query, selected, highlight, activeMsg, onSelect, onAttachments, onCategory, onDeleteMessage, onDeleteThread, onDeleteThreads, reply, onDownload, onNotify }) {
   const [cat, setCat] = useState('Tous');
+  const [checked, setChecked] = useState(() => new Set());
   const [unread, setUnread] = useState(false);
   const [smart, setSmart] = useState(null);
   const [showArch, setShowArch] = useState(false);
@@ -1045,7 +1053,16 @@ function ContactsView({ list, query, selected, highlight, activeMsg, onSelect, o
   const sel = selected ? list.find((c) => c.id === selected) : null;
   const keys = [...CATEGORIES.filter((k) => k !== 'Tous'), ...(searched.some((c) => catOf(c) === NO_CAT) ? [NO_CAT] : [])];
   const byCat = (k, arr) => arr.filter((c) => catOf(c) === k);
-  const card = (c, hideCat) => <ContactCard key={c.id} c={c} hideCat={hideCat} active={sel && sel.id === c.id} onClick={() => onSelect(c.id, null)} />;
+  // Sélection multiple (cases à cocher) : limitée aux fils encore affichés
+  const visibleIds = new Set(filtered.map((c) => c.id));
+  const picked = filtered.filter((c) => checked.has(c.id));
+  const toggleCheck = (id) => setChecked((prev) => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  const allChecked = filtered.length > 0 && picked.length === filtered.length;
+  const toggleAll = () => setChecked(allChecked ? new Set() : new Set(filtered.map((c) => c.id)));
+  const clearChecked = () => setChecked(new Set());
+  useEffect(() => { if ([...checked].some((id) => !visibleIds.has(id))) setChecked((prev) => new Set([...prev].filter((id) => visibleIds.has(id)))); }); // eslint-disable-line react-hooks/exhaustive-deps
+  const selecting = picked.length > 0;
+  const card = (c, hideCat) => <ContactCard key={c.id} c={c} hideCat={hideCat} active={sel && sel.id === c.id} checked={checked.has(c.id)} selecting={selecting} onCheck={onDeleteThreads ? toggleCheck : null} onClick={() => (selecting ? toggleCheck(c.id) : onSelect(c.id, null))} />;
   const showGroups = grouped && cat === 'Tous' && !smart;
   const filtering = cat !== 'Tous' || unread || smart || showArch;
   const reset = () => { setCat('Tous'); setUnread(false); setSmart(null); setShowArch(false); };
@@ -1068,6 +1085,10 @@ function ContactsView({ list, query, selected, highlight, activeMsg, onSelect, o
         const next = on ? filtered[i + 1] || filtered[i - 1] : null;
         reply.archive([sel], on);
         if (next) onSelect(next.id, null);
+      } else if (k === 'x' && sel && onDeleteThreads) {
+        e.preventDefault(); toggleCheck(sel.id);
+      } else if (k === 'escape' && checked.size) {
+        clearChecked();
       } else if (k === 'r' && sel) {
         e.preventDefault();
         window.dispatchEvent(new CustomEvent('clarimail:repondre', { detail: { contactId: sel.id } }));
@@ -1108,6 +1129,19 @@ function ContactsView({ list, query, selected, highlight, activeMsg, onSelect, o
             </button>
           )}
         </div>
+        {selecting && (
+          <div role="toolbar" aria-label="Actions sur la sélection" className="flex shrink-0 flex-wrap items-center gap-2 border-y border-blue-200 bg-blue-50 px-4 py-2">
+            <label className="inline-flex min-h-[40px] cursor-pointer items-center gap-2 text-sm font-semibold text-zinc-800">
+              <input type="checkbox" checked={allChecked} ref={(el) => { if (el) el.indeterminate = !allChecked && selecting; }} onChange={toggleAll} className="h-5 w-5 accent-blue-600" />
+              {picked.length} sélectionnée{picked.length > 1 ? 's' : ''}
+            </label>
+            <div className="ml-auto flex flex-wrap items-center gap-1.5">
+              {reply && reply.archive && <button onClick={() => { reply.archive(picked, true); clearChecked(); }} className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3 text-sm font-semibold text-zinc-700 hover:bg-zinc-50"><Archive className="h-4 w-4" /><span className="hidden sm:inline">Archiver</span></button>}
+              <button onClick={() => onDeleteThreads(picked, clearChecked)} className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-red-600 px-3 text-sm font-semibold text-white hover:bg-red-700"><Trash2 className="h-4 w-4" />Supprimer</button>
+              <button onClick={clearChecked} aria-label="Annuler la sélection" className="grid h-9 w-9 place-items-center rounded-lg text-zinc-600 hover:bg-white"><X className="h-4 w-4" /></button>
+            </div>
+          </div>
+        )}
         <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-24 md:pb-6">
           {showGroups ? keys.map((k) => {
             const items = byCat(k, filtered);
@@ -3489,7 +3523,8 @@ export default function Clarimail() {
         const sb = getClient(config);
         const paths = DOCUMENTS.filter(docFilter).map((d) => d.storagePath).filter(Boolean);
         if (paths.length) await sb.storage.from('pieces-jointes').remove(paths);
-        const { data, error } = await sb.from(table).delete().eq('id', id).select('id');
+        const q = sb.from(table).delete();
+        const { data, error } = await (Array.isArray(id) ? q.in('id', id) : q.eq('id', id)).select('id');
         if (error) throw new Error(error.message);
         if (!data || !data.length) throw new Error('la base a refusé la suppression : lancez d’abord la mise à jour SQL du guide (droits de suppression)');
         await load(true);
@@ -3534,6 +3569,24 @@ export default function Clarimail() {
       done: () => { select(null, null); notify(viaTrash ? `Discussion avec ${c.name} mise à la corbeille` : `Discussion avec ${c.name} supprimée de Clarimail`); },
     }),
   });
+  const askDeleteThreads = (list, after) => {
+    if (!list.length) return;
+    const n = list.reduce((t, c) => t + c.messages.length, 0);
+    const ids = list.map((c) => c.id);
+    setConfirm({
+      title: `Mettre ${list.length} discussion${list.length > 1 ? 's' : ''} à la corbeille ?`,
+      text: viaTrash
+        ? `${n} mail${n > 1 ? 's' : ''} (${list.slice(0, 3).map((c) => c.name).join(', ')}${list.length > 3 ? '…' : ''}) iront dans la Corbeille (Clarimail et Gmail). Vous pourrez les restaurer depuis l’onglet Corbeille jusqu’au prochain vidage.`
+        : `${n} mail${n > 1 ? 's' : ''} seront retirés de Clarimail, avec leurs pièces jointes et échéances. Rien n’est supprimé dans votre boîte mail.`,
+      label: viaTrash ? 'Mettre à la corbeille' : 'Supprimer',
+      run: () => runDelete({
+        docFilter: (d) => ids.includes(d.contactId), table: 'contacts', id: ids,
+        localPred: (x) => ids.includes(x.id),
+        gmailIds: list.flatMap((c) => c.messages.map((m) => m.providerId)), trashItems: list.flatMap((c) => c.messages.map((m) => toTrashItem(c, m))),
+        done: () => { if (ids.includes(selected)) select(null, null); if (after) after(); notify(`${list.length} discussion${list.length > 1 ? 's mises' : ' mise'} à la corbeille`); },
+      }),
+    });
+  };
   // ---- Téléchargement des pièces jointes
   const downloadDocs = async (ids) => {
     const list = ids.map(docById).filter(Boolean);
@@ -3876,7 +3929,7 @@ export default function Clarimail() {
           ) : live && !CONTACTS.length ? (
             <div className="grid h-full place-items-center p-6"><div className="max-w-md"><Empty icon={Inbox} title="Aucun e-mail importé pour l’instant" text="Vérifiez que votre service Clarimail (script Google ou n8n) est actif, puis envoyez-vous un e-mail de test. Il apparaîtra ici automatiquement." /></div></div>
           ) : tab === 'contacts'
-            ? <ContactsView list={contacts} query={query} selected={selected} highlight={highlight} activeMsg={side && side.msgId} onSelect={select} onAttachments={openAttachments} onCategory={setCategory} onDeleteMessage={askDeleteMessage} onDeleteThread={askDeleteThread} reply={replyApi} onDownload={downloadDocs} onNotify={notify} />
+            ? <ContactsView list={contacts} query={query} selected={selected} highlight={highlight} activeMsg={side && side.msgId} onSelect={select} onAttachments={openAttachments} onCategory={setCategory} onDeleteMessage={askDeleteMessage} onDeleteThread={askDeleteThread} onDeleteThreads={askDeleteThreads} reply={replyApi} onDownload={downloadDocs} onNotify={notify} />
             : tab === 'docs'
               ? <DocsView list={docs} query={query} onPreview={setPreview} onOpenThread={openThreadOf} onNotify={notify} onDownload={downloadDocs} live={live} bulk={bulk} onFetchMissing={fetchMissing} />
               : tab === 'sent'
