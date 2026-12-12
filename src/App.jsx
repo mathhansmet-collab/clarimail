@@ -814,6 +814,11 @@ function Thread({ c, highlight, activeMsg, onBack, onAttachments, onCategory, on
   const replyMsg = replyTo && c.messages.find((m) => m.id === replyTo);
   const startReply = (m) => { setReplyTo(m.id); setRaw(false); };
   useEffect(() => {
+    const go = (e) => { if (!e.detail || e.detail.contactId === c.id) startReply(lastIn); };
+    window.addEventListener('clarimail:repondre', go);
+    return () => window.removeEventListener('clarimail:repondre', go);
+  });
+  useEffect(() => {
     const el = highlight ? document.getElementById(`msg-${highlight}`) : null;
     if (el) el.scrollIntoView({ block: 'center', behavior: 'smooth' });
     else if (scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight;
@@ -996,7 +1001,7 @@ function SmartTile({ f, n, active, onClick }) {
   const Icon = f.icon;
   return (
     <button onClick={onClick} aria-pressed={active} className={`flex min-w-[7.5rem] shrink-0 items-center gap-2 rounded-lg border px-2.5 py-2 text-left transition-colors sm:min-w-0 sm:shrink ${active ? 'border-blue-600 bg-blue-600 text-white shadow-sm' : `border-zinc-200 bg-white hover:border-zinc-300 ${n ? '' : 'opacity-50'}`}`}>
-      <span className={`grid h-7 w-7 shrink-0 place-items-center rounded-md ${active ? 'bg-white/20 text-white' : 'bg-zinc-100 text-zinc-600'}`}><Icon className="h-4 w-4" /></span>
+      <span className={`grid h-7 w-7 shrink-0 place-items-center rounded-md ${active ? 'bg-blue-500 text-white' : 'bg-zinc-100 text-zinc-600'}`}><Icon className="h-4 w-4" /></span>
       <span className="min-w-0"><span className={`block truncate text-xs font-medium ${active ? 'text-blue-50' : 'text-zinc-600'}`}>{f.label}</span><span className={`block text-base font-semibold leading-tight tabular-nums ${active ? 'text-white' : 'text-zinc-900'}`}>{n}</span></span>
     </button>
   );
@@ -2442,8 +2447,64 @@ function parseAiAnswer(texte, refs) {
   return { text: body || 'Voici ce que j’ai trouvé :', bullets: bullets.length ? bullets : undefined, cards: cards.length ? cards : undefined };
 }
 
-function Assistant({ onOpen, onClose, overlay, ai }) {
-  const [msgs, setMsgs] = useState([{ role: 'ai', text: `Bonjour ${ME.name.split(' ')[0] || ''} ! Je lis vos e-mails Gmail et Outlook à votre place. Demandez-moi une facture, un résumé de discussion ou une liste de documents.` }]);
+/* Contexte limité à un seul fil (actions rapides de l'assistant) */
+function threadContext(c) {
+  const refs = {}; const lines = [];
+  c.messages.slice(-10).forEach((m, i) => {
+    const k = `M${i + 1}`; refs[k] = { kind: 'message', contactId: c.id, messageId: m.id };
+    lines.push(`[${k}] ${fmtDate(m.date, { day: '2-digit', month: '2-digit', year: 'numeric' })} ${m.from === 'me' ? `ENVOYÉ à ${c.name}` : `REÇU de ${c.name} <${c.email}>`} — Objet : ${m.subject}\n${String(m.text || '').slice(0, 900)}`);
+  });
+  ACTIONS.filter((a) => a.contactId === c.id && !a.done).forEach((a, i) => { const k = `A${i + 1}`; refs[k] = { kind: 'message', contactId: c.id, messageId: a.messageId }; lines.push(`[${k}] Échéance ${a.date || 'sans date'} : ${a.text}`); });
+  return { refs, contexte: lines.join('\n') };
+}
+const TASK_RE = /(merci de|pourriez-vous|pouvez-vous|peux-tu|n['’]oubliez pas|à (me )?(renvoyer|retourner|envoyer|signer|payer|régler|valider|confirmer)|avant le|d['’]ici (le|au)|au plus tard|date limite|échéance)/i;
+function localTasks(c) {
+  const out = ACTIONS.filter((a) => a.contactId === c.id && !a.done).map((a) => `${a.date ? `${fmtDate(a.date, { day: 'numeric', month: 'short' })} — ` : ''}${a.text}`);
+  c.messages.filter((m) => m.from === 'them').slice(-6).forEach((m) => String(m.text || '').split(/(?<=[.!?])\s+|\n+/).forEach((ph) => {
+    const t = ph.trim(); if (t.length > 12 && t.length < 220 && TASK_RE.test(t) && out.length < 8 && !out.includes(t)) out.push(t);
+  }));
+  return out;
+}
+/* Briefing calculé localement, sans appel à l'IA */
+function Briefing({ onOpen }) {
+  const today = todayISO();
+  const in7 = isoLocal(new Date(Date.now() + 7 * 864e5));
+  const week = Date.now() - 7 * 864e5;
+  const unread = CONTACTS.filter((c) => isNew(c) && !isArchived(c)).sort((a, b) => lastMsg(b).date.localeCompare(lastMsg(a).date));
+  const dues = ACTIONS.filter((a) => !a.done && a.date && a.date <= in7).sort((a, b) => a.date.localeCompare(b.date));
+  const late = dues.filter((a) => a.date < today).length;
+  const pjs = DOCUMENTS.filter((d) => d.date && new Date(d.date).getTime() >= week).sort((a, b) => String(b.date).localeCompare(String(a.date)));
+  const row = 'flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-left text-sm text-zinc-700 hover:bg-white';
+  const nothing = !unread.length && !dues.length && !pjs.length;
+  return (
+    <div className="rounded-xl border border-blue-100 bg-blue-50 p-3">
+      <div className="flex items-center gap-1.5 text-sm font-semibold text-zinc-900">☀️ Briefing rapide<span className="ml-auto text-xs font-normal text-zinc-500">{fmtDate(new Date(), { weekday: 'long', day: 'numeric', month: 'long' })}</span></div>
+      {nothing && <p className="mt-2 text-sm text-zinc-600">Rien d’urgent : pas de mail à traiter ni d’échéance cette semaine. 🎉</p>}
+      {unread.length > 0 && (
+        <div className="mt-2">
+          <div className="text-xs font-semibold uppercase tracking-wide text-zinc-500">📥 À traiter · {unread.length}</div>
+          {unread.slice(0, 3).map((c) => <button key={c.id} onClick={() => onOpen({ kind: 'message', contactId: c.id, messageId: lastMsg(c).id })} className={row}><span className={`h-1.5 w-1.5 shrink-0 rounded-full ${c.source === 'gmail' ? 'bg-red-500' : 'bg-sky-500'}`} /><span className="shrink-0 font-medium">{c.name}</span><span className="truncate text-zinc-500">{c.summary}</span></button>)}
+          {unread.length > 3 && <div className="px-1.5 text-xs text-zinc-500">+ {unread.length - 3} autre{unread.length > 4 ? 's' : ''}</div>}
+        </div>
+      )}
+      {dues.length > 0 && (
+        <div className="mt-2">
+          <div className="text-xs font-semibold uppercase tracking-wide text-zinc-500">⏰ Échéances · {late ? <span className="text-red-600">{late} en retard</span> : null}{late && dues.length > late ? ' · ' : ''}{dues.length > late ? `${dues.length - late} sous 7 jours` : ''}</div>
+          {dues.slice(0, 3).map((a) => <button key={a.id} onClick={() => onOpen({ kind: 'message', contactId: a.contactId, messageId: a.messageId })} className={row}><span className={`shrink-0 tabular-nums text-xs font-semibold ${a.date < today ? 'text-red-600' : a.date === today ? 'text-amber-600' : 'text-zinc-500'}`}>{a.date === today ? 'Auj.' : fmtDate(a.date, { day: 'numeric', month: 'short' })}</span><span className="truncate">{a.text}</span></button>)}
+        </div>
+      )}
+      {pjs.length > 0 && (
+        <div className="mt-2">
+          <div className="text-xs font-semibold uppercase tracking-wide text-zinc-500">📎 Pièces jointes reçues cette semaine · {pjs.length}</div>
+          {pjs.slice(0, 2).map((d) => <button key={d.id} onClick={() => onOpen({ kind: 'doc', id: d.id })} className={row}><Paperclip className="h-3.5 w-3.5 shrink-0 text-zinc-400" /><span className="truncate">{d.name}</span></button>)}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Assistant({ onOpen, onClose, overlay, ai, thread, onReply }) {
+  const [msgs, setMsgs] = useState([{ role: 'ai', text: `Bonjour ${ME.name.split(' ')[0] || ''} ! Voici où vous en êtes. Posez-moi une question sur vos e-mails et documents.` }]);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
   const end = useRef(null);
@@ -2465,6 +2526,29 @@ function Assistant({ onOpen, onClose, overlay, ai }) {
     setMsgs((m) => [...m, { role: 'ai', ...rep }]);
     setBusy(false);
   };
+  // Actions rapides sur le fil ouvert : IA si disponible, sinon calcul local
+  const quick = async (kind) => {
+    if (!thread || busy) return;
+    if (kind === 'reply') { onReply(thread); return; }
+    const c = thread;
+    const label = kind === 'sum' ? `Résumer le fil avec ${c.name}` : `Extraire les tâches du fil avec ${c.name}`;
+    setMsgs((m) => [...m, { role: 'me', text: label }]); setBusy(true);
+    let rep = null;
+    if (ai) {
+      try {
+        const { refs, contexte } = threadContext(c);
+        const question = kind === 'sum'
+          ? `Résume ce fil de discussion avec ${c.name} en 3 à 5 puces courtes : contexte, décisions, demandes en attente, prochaine étape.`
+          : `Liste uniquement les tâches et échéances qui me concernent dans ce fil avec ${c.name}, une par puce, avec la date si elle est connue. S'il n'y en a aucune, dis-le.`;
+        rep = parseAiAnswer(await ai({ question, contexte, historique: '', aujourdhui: todayISO() }), refs);
+      } catch (e) { rep = null; }
+    } else await new Promise((res) => setTimeout(res, 300));
+    if (!rep) {
+      if (kind === 'sum') rep = { text: c.summary || `Fil avec ${c.name} (${c.messages.length} mails).`, bullets: (c.keyPoints || []).length ? c.keyPoints : undefined, cards: [{ kind: 'message', contactId: c.id, messageId: lastMsg(c).id }] };
+      else { const t = localTasks(c); rep = t.length ? { text: `${t.length} tâche${t.length > 1 ? 's' : ''} repérée${t.length > 1 ? 's' : ''} dans ce fil :`, bullets: t } : { text: 'Aucune tâche ni échéance repérée dans ce fil.' }; }
+    }
+    setMsgs((m) => [...m, { role: 'ai', ...rep }]); setBusy(false);
+  };
 
   return (
     <aside className={`flex h-full w-full flex-col bg-white ${overlay ? '' : 'border-l border-zinc-200'}`}>
@@ -2477,16 +2561,17 @@ function Assistant({ onOpen, onClose, overlay, ai }) {
         <button onClick={onClose} className="ml-auto rounded-md p-1.5 text-zinc-500 hover:bg-zinc-100" aria-label="Replier l’assistant">{overlay ? <X className="h-5 w-5" /> : <PanelRightClose className="h-4 w-4" />}</button>
       </div>
 
-      <div className="border-b border-zinc-100 px-4 py-3">
+      {!thread && <div className="border-b border-zinc-100 px-4 py-3">
         <div className="mb-2 text-xs font-medium text-zinc-500">Essayez</div>
         <div className="flex flex-col gap-1.5">
           {(CONTACTS.some((c) => c.id === 'sophie') ? SUGGESTIONS : LIVE_SUGGESTIONS).map((s) => (
             <button key={s} onClick={() => ask(s)} disabled={busy} className="rounded-lg border border-zinc-200 px-3 py-1.5 text-left text-sm text-zinc-700 hover:border-blue-300 hover:bg-blue-50 hover:text-zinc-900 disabled:opacity-50">{s}</button>
           ))}
         </div>
-      </div>
+      </div>}
 
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4">
+        <Briefing onOpen={onOpen} />
         {msgs.map((m, i) => (m.role === 'me' ? (
           <div key={i} className="flex justify-end"><div className="max-w-xs rounded-2xl rounded-br-md bg-zinc-100 px-3.5 py-2 text-sm text-zinc-900">{m.text}</div></div>
         ) : (
@@ -2501,6 +2586,16 @@ function Assistant({ onOpen, onClose, overlay, ai }) {
       </div>
 
       <form onSubmit={(e) => { e.preventDefault(); ask(input); }} className="border-t border-zinc-200 p-3">
+        {thread && (
+          <div className="mb-2">
+            <div className="mb-1.5 truncate text-xs text-zinc-500">Fil ouvert : <span className="font-medium text-zinc-700">{thread.name}</span></div>
+            <div className="flex flex-wrap gap-1.5">
+              {[['sum', '📝 Résumer le fil'], ['reply', '✍️ Rédiger une réponse'], ['tasks', '✅ Extraire les tâches']].map(([k, l]) => (
+                <button key={k} type="button" onClick={() => quick(k)} disabled={busy} className="inline-flex h-8 items-center rounded-full border border-blue-200 bg-blue-50 px-3 text-xs font-semibold text-blue-700 hover:bg-blue-100 disabled:opacity-50">{l}</button>
+              ))}
+            </div>
+          </div>
+        )}
         <div className="flex items-center gap-2 rounded-xl border border-zinc-200 p-1.5 pl-3 focus-within:border-zinc-400 focus-within:ring-2 focus-within:ring-zinc-100">
           <input value={input} onChange={(e) => setInput(e.target.value)} placeholder="Posez une question…" className="h-8 w-full bg-transparent text-base text-zinc-900 outline-none placeholder:text-zinc-400 sm:text-sm" />
           <button type="submit" disabled={!input.trim() || busy} className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-zinc-900 text-white disabled:opacity-30" aria-label="Envoyer"><Send className="h-3.5 w-3.5" /></button>
@@ -3303,6 +3398,8 @@ export default function Clarimail() {
       } catch (e) { setConfirm(null); notify(`Signalement impossible : ${(e && e.message) || e}`); }
     },
   });
+  const assistantThread = tab === 'contacts' && selected ? contactById(selected) || null : null;
+  const replyFromAssistant = (c) => { if (!wide) toggleAssistant(false); setTimeout(() => window.dispatchEvent(new CustomEvent('clarimail:repondre', { detail: { contactId: c.id } })), 50); };
   const assistantAi = live && isAppsScript(config && config.n8n) ? async (p) => { const j = await callN8n({ action: 'chercher', ...p }); if (!j.texte) throw new Error('vide'); return j.texte; } : null;
   const forwardApi = {
     live,
@@ -3481,10 +3578,10 @@ export default function Clarimail() {
           </div>
         </div>
       )}
-      {!side && assistant && wide && <div className="shrink-0" style={{ width: 340 }}><Assistant key={`a-${live}`} ai={assistantAi} onOpen={openCard} onClose={() => toggleAssistant(false)} /></div>}
+      {!side && assistant && wide && <div className="shrink-0" style={{ width: 340 }}><Assistant key={`a-${live}`} ai={assistantAi} thread={assistantThread} onReply={replyFromAssistant} onOpen={openCard} onClose={() => toggleAssistant(false)} /></div>}
       {!side && assistant && !wide && (
         <div className="fixed inset-0 z-40 flex justify-end bg-black bg-opacity-30" onClick={() => toggleAssistant(false)}>
-          <div className="h-full w-full max-w-sm shadow-2xl" onClick={(e) => e.stopPropagation()}><Assistant key={`a-${live}`} ai={assistantAi} overlay onOpen={openCard} onClose={() => toggleAssistant(false)} /></div>
+          <div className="h-full w-full max-w-sm shadow-2xl" onClick={(e) => e.stopPropagation()}><Assistant key={`a-${live}`} ai={assistantAi} thread={assistantThread} onReply={replyFromAssistant} overlay onOpen={openCard} onClose={() => toggleAssistant(false)} /></div>
         </div>
       )}
 
