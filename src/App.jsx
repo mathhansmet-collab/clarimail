@@ -2469,6 +2469,8 @@ function Assistant({ onOpen, onClose, overlay, ai }) {
    Connexion à Supabase
    ========================================================================= */
 const CONFIG_KEY = 'clarimail-config';
+const IA_KEY = 'clarimail-panneau-ia';
+const SOURCE_KEY = 'clarimail-compte';
 // Projet Supabase intégré à la version publiée (adresse et clé publique, sans danger) : sur un nouvel appareil, il suffit de se connecter
 const DEFAULT_CONFIG = (typeof window !== 'undefined' && window.__CLARIMAIL_DEFAULT__ && window.__CLARIMAIL_DEFAULT__.url) ? window.__CLARIMAIL_DEFAULT__ : null;
 const DEMO_KEY = 'clarimail-demo';
@@ -2781,14 +2783,25 @@ export default function Clarimail() {
   const [settings, setSettings] = useState(false);
   const [tab, setTab] = useState('contacts');
   const [query, setQuery] = useState('');
-  const [source, setSource] = useState('all');
+  const [source, setSourceState] = useState(() => { try { const v = localStorage.getItem(SOURCE_KEY); return ['gmail', 'outlook'].includes(v) ? v : 'all'; } catch (e) { return 'all'; } });
+  const setSource = (v) => { setSourceState(v); try { localStorage.setItem(SOURCE_KEY, v); } catch (e) { /* stockage indisponible */ } };
   const [selected, setSelected] = useState(null);
   const [highlight, setHighlight] = useState(null);
   const [preview, setPreview] = useState(null);
   const [side, setSide] = useState(null); // { ids, current, msgId } : pièces jointes affichées à droite
   const [confirm, setConfirm] = useState(null);
   const [wide, setWide] = useState(() => (typeof window === 'undefined' ? true : window.innerWidth >= 1024));
-  const [assistant, setAssistant] = useState(() => (typeof window === 'undefined' ? true : window.innerWidth >= 1024));
+  // Panneau IA : ouvert/fermé mémorisé (ouverture auto seulement sur grand écran)
+  const [assistant, setAssistant] = useState(() => {
+    if (typeof window === 'undefined') return true;
+    let v = null; try { v = localStorage.getItem(IA_KEY); } catch (e) { /* stockage indisponible */ }
+    return window.innerWidth >= 1024 && v !== '0';
+  });
+  const toggleAssistant = (v) => setAssistant((cur) => {
+    const next = typeof v === 'boolean' ? v : !cur;
+    if (window.innerWidth >= 1024) { try { localStorage.setItem(IA_KEY, next ? '1' : '0'); } catch (e) { /* stockage indisponible */ } }
+    return next;
+  });
   const [nav, setNav] = useState(false);
   const [adding, setAdding] = useState(false);
   const [toast, setToast] = useState(null);
@@ -3335,19 +3348,23 @@ export default function Clarimail() {
             <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={tab === 'contacts' ? 'Rechercher un contact, un sujet, un mot…' : tab === 'docs' ? 'Rechercher un document, un expéditeur…' : tab === 'spam' ? 'Rechercher dans le spam…' : tab === 'promo' ? 'Rechercher dans les promotions…' : tab === 'trash' ? 'Rechercher dans la corbeille…' : tab === 'sent' ? 'Rechercher dans les messages envoyés…' : 'Rechercher une échéance…'} className="w-full bg-transparent text-base outline-none placeholder:text-zinc-400 sm:text-sm" />
             {query && <button onClick={() => setQuery('')} aria-label="Effacer la recherche"><X className="h-4 w-4 text-zinc-400" /></button>}
           </label>
-          <div className="flex rounded-lg border border-zinc-200 bg-white p-0.5">
-            {[['all', 'Toutes'], ['gmail', 'Gmail'], ['outlook', 'Outlook']].map(([v, l]) => (
-              <button key={v} onClick={() => setSource(v)} className={`inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-sm font-medium ${source === v ? 'bg-zinc-900 text-white' : 'text-zinc-600 hover:text-zinc-900'}`}>
-                {v !== 'all' && <span className={`h-1.5 w-1.5 rounded-full ${v === 'gmail' ? 'bg-red-500' : 'bg-sky-500'}`} />}{l}
-              </button>
-            ))}
-          </div>
-          {!assistant && (
-            <button onClick={() => setAssistant(true)} className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-blue-600 px-3 text-sm font-medium text-white hover:bg-blue-700">
-              <Sparkles className="h-4 w-4" /><span className="hidden sm:inline">Assistant IA</span><PanelRightOpen className="hidden h-4 w-4 sm:block" />
-            </button>
-          )}
+          <button onClick={() => toggleAssistant()} aria-pressed={assistant} title={assistant ? 'Replier l’assistant IA' : 'Ouvrir l’assistant IA'}
+            className={`inline-flex h-9 items-center gap-1.5 rounded-lg px-3 text-sm font-semibold transition-colors ${assistant ? 'bg-blue-600 text-white hover:bg-blue-700' : 'border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100'}`}>
+            <Sparkles className="h-4 w-4" />IA{assistant ? <PanelRightClose className="hidden h-4 w-4 sm:block" /> : <PanelRightOpen className="hidden h-4 w-4 sm:block" />}
+          </button>
         </header>
+        {['contacts', 'docs', 'todo'].includes(tab) && !(tab === 'contacts' && selected) && (
+          <div role="group" aria-label="Filtrer par compte" className="flex shrink-0 items-center gap-1 border-b border-zinc-200 px-3 py-1.5 sm:px-4">
+            {[['all', 'Tous'], ['gmail', 'Gmail'], ['outlook', 'Outlook']].map(([v, l]) => {
+              const n = v === 'all' ? CONTACTS.length : CONTACTS.filter((c) => c.source === v).length;
+              return (
+                <button key={v} onClick={() => setSource(v)} aria-pressed={source === v} className={`inline-flex h-7 items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition-colors ${source === v ? 'bg-zinc-900 text-white' : 'text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900'}`}>
+                  {v !== 'all' && <span className={`h-2 w-2 rounded-full ${v === 'gmail' ? 'bg-red-500' : 'bg-sky-500'}`} />}{l}<span className={source === v ? 'opacity-70' : 'text-zinc-400'}>{n}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         <div className="min-h-0 flex-1">
           {live && loading && !CONTACTS.length ? (
@@ -3403,10 +3420,10 @@ export default function Clarimail() {
           </div>
         </div>
       )}
-      {!side && assistant && wide && <div className="shrink-0" style={{ width: 340 }}><Assistant key={`a-${live}`} ai={assistantAi} onOpen={openCard} onClose={() => setAssistant(false)} /></div>}
+      {!side && assistant && wide && <div className="shrink-0" style={{ width: 340 }}><Assistant key={`a-${live}`} ai={assistantAi} onOpen={openCard} onClose={() => toggleAssistant(false)} /></div>}
       {!side && assistant && !wide && (
-        <div className="fixed inset-0 z-40 flex justify-end bg-black bg-opacity-30" onClick={() => setAssistant(false)}>
-          <div className="h-full w-full max-w-sm shadow-2xl" onClick={(e) => e.stopPropagation()}><Assistant key={`a-${live}`} ai={assistantAi} overlay onOpen={openCard} onClose={() => setAssistant(false)} /></div>
+        <div className="fixed inset-0 z-40 flex justify-end bg-black bg-opacity-30" onClick={() => toggleAssistant(false)}>
+          <div className="h-full w-full max-w-sm shadow-2xl" onClick={(e) => e.stopPropagation()}><Assistant key={`a-${live}`} ai={assistantAi} overlay onOpen={openCard} onClose={() => toggleAssistant(false)} /></div>
         </div>
       )}
 
