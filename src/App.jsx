@@ -994,7 +994,7 @@ const FIN_TEXT = /factur|re[çc]u\b|\brib\b|paiement|pay[ée]|pr[ée]l[èe]vemen
 const SMART = [
   { id: 'todo', label: 'À faire', icon: ListChecks, dot: 'bg-amber-500', test: (c) => ACTIONS.some((a) => a.contactId === c.id && !a.done) },
   { id: 'pj', label: 'Pièces jointes', icon: Paperclip, dot: 'bg-zinc-500', test: (c) => c.messages.some((m) => (m.attachments || []).length) },
-  { id: 'news', label: 'Newsletters', icon: Newspaper, dot: 'bg-violet-500', test: (c) => NEWS_FROM.test(String(c.email || '')) || c.messages.some((m) => m.from === 'them' && NEWS_TEXT.test(`${m.text || ''}\n${m.signature || ''}`)) },
+  { id: 'news', label: 'Newsletters', icon: Newspaper, dot: 'bg-violet-500', test: (c) => (c.keywords || []).includes('newsletter') || NEWS_FROM.test(String(c.email || '')) || c.messages.some((m) => m.from === 'them' && NEWS_TEXT.test(`${m.text || ''}\n${m.signature || ''}`)) },
   { id: 'fin', label: 'Finances', icon: Wallet, dot: 'bg-emerald-500', test: (c) => ['Factures', 'Banque'].includes(c.category) || c.messages.some((m) => FIN_TEXT.test(m.subject || '')) || DOCUMENTS.some((d) => d.contactId === c.id && ['Factures', 'Reçus'].includes(d.type)) },
 ];
 // Raccourcis clavier : ignorés pendant la saisie, avec Ctrl/Cmd/Alt ou quand une fenêtre est ouverte

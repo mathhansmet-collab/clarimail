@@ -88,7 +88,7 @@ function synchroniser() {
       let fini = true;
       try {
         if (dejaImporte_(m.getId())) Logger.log(`${m.getSubject()} → déjà dans Clarimail`);
-        else { appelsIA += 1; traiterMail_(m); traites += 1; }
+        else { if (traiterMail_(m) !== 'local') appelsIA += 1; traites += 1; }
       } catch (e) {
         if (String(e.message).indexOf('LIMITE_IA') === 0) { Logger.log('Limite gratuite de Groq atteinte : reprise au prochain passage.'); break; }
         const n = (essais[m.getId()] || 0) + 1; essais[m.getId()] = n;
@@ -156,14 +156,55 @@ function dejaImporte_(id) {
   return Array.isArray(rows) && rows.length > 0;
 }
 
+/* ---------------------------------------------------------------------
+   TRI HYBRIDE : règles locales d'abord, IA seulement si nécessaire
+   --------------------------------------------------------------------- */
+const RESEAUX = /(^|\.)(facebookmail\.com|facebook\.com|linkedin\.com|instagram\.com|twitter\.com|x\.com|tiktok\.com|pinterest\.com|snapchat\.com|discord\.com|reddit\.com|redditmail\.com|youtube\.com|threads\.net|bsky\.app|whatsapp\.com)$/i;
+const AUTO_EXP = /^(no-?reply|ne-?pas-?repondre|donotreply|do-not-reply|notifications?|alerts?|info|infos|news|newsletters?|mailer|marketing|mailing|actu|hello|bonjour|communication)([._+-]|@)/i;
+const NEWS_TXT = /d[ée]sinscri|d[ée]sabonn|unsubscribe|ne plus recevoir|g[ée]rer (vos|mes) (pr[ée]f[ée]rences|abonnements)|voir (ce mail|la version) en ligne|view (this email )?in (your )?browser/i;
+const FACT_TXT = /factur|re[çc]u|avoir n|quittance|[ée]ch[ée]ancier|invoice|receipt/i;
+const BANQ_TXT = /\brib\b|\biban\b|relev[ée] (de compte|bancaire)|virement|pr[ée]l[èe]vement|carte bancaire|d[ée]couvert/i;
+const TRANSAC_TXT = /confirmation|commande|r[ée]servation|billet|e-billet|voyage|vol\b|rendez-vous|rdv|livraison|colis|exp[ée]di|suivi|contrat|dossier|candidature|convocation|r[ée]siliation|mot de passe|compte/i;
+const SECU_TXT = /code (de )?(s[ée]curit[ée]|v[ée]rification|confirmation|connexion)|security code|verification code|one-time|\bOTP\b/i;
+const PROMPT_MINI = 'Tu classes un e-mail automatique. Réponds uniquement en JSON : {"categorie": "Factures"|"Projets"|"Administratif"|"Banque"|"Personnel"|null, "resume": "phrase de 15 mots maximum, en français", "organisation": "nom de l’entreprise expéditrice ou vide"}.';
+
+// mode : local (aucun appel), mini (sujet + 200 caractères), ia (analyse complète)
+function regles_(m, from, corps, pieces) {
+  const dom = from.email.split('@')[1] || '';
+  const sujet = m.getSubject() || '';
+  const titre = `${sujet} ${pieces.map((a) => a.getName()).join(' ')}`;
+  let lu = ''; try { lu = m.getHeader('List-Unsubscribe') || ''; } catch (e) { lu = ''; }
+  const auto = AUTO_EXP.test(from.email) || Boolean(lu);
+  const fin = FACT_TXT.test(titre) ? 'Factures' : BANQ_TXT.test(titre) ? 'Banque' : null;
+  if (fin) return { mode: 'ia', categorie: fin, raison: 'finances' }; // catégorie fixée, l'IA garde montants et échéances
+  if (pieces.length) return { mode: 'ia', raison: 'pièces jointes' };
+  if (SECU_TXT.test(sujet)) return { mode: 'local', categorie: 'Administratif', raison: 'code de sécurité' };
+  if (RESEAUX.test(dom)) return { mode: 'local', categorie: 'Personnel', motCle: 'social', raison: 'réseau social' };
+  if (auto && TRANSAC_TXT.test(sujet)) return { mode: 'ia', raison: 'message transactionnel' };
+  if (lu || (auto && NEWS_TXT.test(corps))) return { mode: 'local', motCle: 'newsletter', raison: lu ? 'en-tête List-Unsubscribe' : 'lien de désinscription' };
+  if (auto) return { mode: 'mini', raison: 'expéditeur automatique' };
+  return { mode: 'ia', raison: 'message personnel' };
+}
+function nettoyerLocal_(corps) {
+  const out = [];
+  const lignes = String(corps || '').split('\n');
+  for (let i = 0; i < lignes.length; i += 1) {
+    const l = lignes[i];
+    if (/^\s*(le .{5,120} a [ée]crit\s*:|on .{5,120} wrote\s*:|-{2,}\s*(message d'origine|original message)|de\s*:.*\n?)/i.test(l) && out.length) break;
+    if (/^\s*>/.test(l)) continue;
+    out.push(l);
+  }
+  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim().slice(0, 4000);
+}
+
 function traiterMail_(m, garder) {
   const mine = MES_ADRESSES.map((a) => a.toLowerCase());
   const from = parseAdresse_(m.getFrom());
   const tos = String(m.getTo() || '').split(',').map(parseAdresse_).filter((x) => x.email);
   const direction = mine.indexOf(from.email) >= 0 ? 'out' : 'in';
   const contactEmail = direction === 'out' ? ((tos[0] && tos[0].email) || '') : from.email;
-  if (!contactEmail) return;
-  if (direction === 'in' && bloques_().indexOf(from.email) >= 0) { m.getThread().moveToSpam(); Logger.log(`${m.getSubject()} → spam (expéditeur signalé)`); return; }
+  if (!contactEmail) return 'local';
+  if (direction === 'in' && bloques_().indexOf(from.email) >= 0) { m.getThread().moveToSpam(); Logger.log(`${m.getSubject()} → spam (expéditeur signalé)`); return 'local'; }
   const corps = (m.getPlainBody() || htmlEnTexte_(m.getBody()) || '').replace(/\n{3,}/g, '\n\n');
 
   // Pièces jointes lisibles (PDF, images) : 4 au maximum, 20 Mo chacune
@@ -198,8 +239,23 @@ function traiterMail_(m, garder) {
     textes.length ? `\n--- Contenu des pièces jointes (texte extrait) ---\n${textes.join('\n\n')}` : '',
   ].filter(Boolean).join('\n');
 
-  const brut = groq_([{ role: 'system', content: PROMPT_TRI }, { role: 'user', content: prompt }], MODELES_TRI, 3000);
-  const ia = lireJson_(brut);
+  const regle = direction === 'out' ? { mode: 'ia', raison: 'message envoyé' } : regles_(m, from, corps, pieces);
+  let ia;
+  if (regle.mode === 'ia') {
+    ia = lireJson_(groq_([{ role: 'system', content: PROMPT_TRI }, { role: 'user', content: prompt }], MODELES_TRI, 3000));
+    if (regle.categorie) ia.categorie = regle.categorie;
+  } else {
+    let categorie = regle.categorie || null; let resume = m.getSubject(); let organisation = '';
+    if (regle.mode === 'mini') {
+      try {
+        const j = lireJson_(groq_([{ role: 'system', content: PROMPT_MINI }, { role: 'user', content: `De : ${m.getFrom()}\nObjet : ${m.getSubject()}\nExtrait : ${corps.replace(/\s+/g, ' ').slice(0, 200)}` }], MODELES_TRI, 300));
+        categorie = j.categorie || null; resume = j.resume || resume; organisation = j.organisation || '';
+      } catch (e) { if (String(e.message).indexOf('LIMITE_IA') === 0) throw e; }
+    }
+    ia = { categorie, sujet: m.getSubject(), resume_message: resume, resume_fil: resume, corps_nettoye: nettoyerLocal_(corps),
+      contact: { nom: from.nom, email: contactEmail, organisation }, documents: [], actions: [], mots_cles: regle.motCle ? [regle.motCle] : [] };
+  }
+  Logger.log(`Tri ${regle.mode === 'local' ? 'local (sans IA)' : regle.mode === 'mini' ? 'rapide (IA, 200 caractères)' : 'complet (IA)'} : ${regle.raison}`);
   if (garder || liste_('GARDER').indexOf(from.email) >= 0) ia.ignorer = false; // expéditeur marqué « ce n'est pas une pub »
   ia.contact = ia.contact || {};
   if (!ia.contact.email) ia.contact.email = contactEmail;
@@ -220,6 +276,7 @@ function traiterMail_(m, garder) {
   });
   if (res && res.statut === 'ok') pieces.forEach((a, i) => { try { stocker_(fichiers[i].chemin, a.copyBlob()); } catch (e) { Logger.log('Stockage : ' + e.message); } });
   Logger.log(`${m.getSubject()} → ${res && res.statut}`);
+  return regle.mode;
 }
 
 /* ---------------------------------------------------------------------
