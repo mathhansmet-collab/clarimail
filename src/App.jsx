@@ -4,7 +4,7 @@ import {
   PanelRightClose, PanelRightOpen, Menu, Receipt, FileSignature, FileSpreadsheet, LayoutGrid, List,
   MessageSquare, CheckCircle2, Plus, ArrowUpRight, Inbox, Image as ImageIcon, History, Loader2,
   Settings, LogOut, AlertTriangle, Database, ExternalLink,
-  ListChecks, Circle, Download, ArrowUpDown, ChevronDown, Trash2, MoreHorizontal, Reply, Copy, Moon, Sun, Monitor, LayoutList, Rows3, SquarePen, ShieldAlert, ShieldCheck, Forward, Phone, Globe, MapPin, Link2, Archive, ArchiveRestore, Wallet, Newspaper, Tag, BellOff, Undo2, Folder, FolderOpen, ChevronRight, LogIn,
+  ListChecks, Circle, Download, ArrowUpDown, ChevronDown, Trash2, MoreHorizontal, Reply, Copy, Moon, Sun, Monitor, LayoutList, Rows3, SquarePen, ShieldAlert, ShieldCheck, Forward, Phone, Globe, MapPin, Link2, Glasses, Archive, ArchiveRestore, Wallet, Newspaper, Tag, BellOff, Undo2, Folder, FolderOpen, ChevronRight, LogIn,
 } from 'lucide-react';
 import { createClient } from '@supabase/supabase-js';
 
@@ -812,7 +812,9 @@ function Thread({ c, highlight, activeMsg, onBack, onAttachments, onCategory, on
   useEffect(() => { setRaw(false); setReplyTo(null); }, [c.id]);
   const lastIn = [...c.messages].reverse().find((m) => m.from === 'them') || c.messages[c.messages.length - 1];
   const replyMsg = replyTo && c.messages.find((m) => m.id === replyTo);
-  const startReply = (m) => { setReplyTo(m.id); setRaw(false); };
+  const [replyInit, setReplyInit] = useState('');
+  const [clarify, setClarify] = useState(null);
+  const startReply = (m, init = '') => { setReplyInit(init); setReplyTo(m.id); setRaw(false); };
   useEffect(() => {
     const go = (e) => { if (!e.detail || e.detail.contactId === c.id) startReply(lastIn); };
     window.addEventListener('clarimail:repondre', go);
@@ -948,6 +950,7 @@ function Thread({ c, highlight, activeMsg, onBack, onAttachments, onCategory, on
                   </div>
                   {!m.pending && (
                     <div className="flex flex-wrap items-center gap-0.5 px-1 text-xs font-medium">
+                      {!mine && reply && reply.clarify && <button onClick={() => setClarify(m)} title="Résumé, langage simple, actions et brouillons" className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-violet-700 hover:bg-violet-50"><Glasses className="h-3.5 w-3.5" />Lire clairement</button>}
                       {!mine && <button onClick={() => startReply(m)} className={`inline-flex items-center gap-1 rounded-md px-1.5 py-1 hover:bg-blue-50 ${replyTo === m.id ? 'bg-blue-50 text-blue-700' : 'text-blue-600'}`}><Reply className="h-3.5 w-3.5" />Répondre</button>}
                       {reply && reply.canForward && reply.canForward(m) && <button onClick={() => reply.forward(c, m)} className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"><Forward className="h-3.5 w-3.5" />Transférer</button>}
                       {filesOf(m).length > 0 && <button onClick={() => onDownload(filesOf(m))} className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"><Download className="h-3.5 w-3.5" />Télécharger{filesOf(m).length > 1 ? ` (${filesOf(m).length})` : ''}</button>}
@@ -960,7 +963,8 @@ function Thread({ c, highlight, activeMsg, onBack, onAttachments, onCategory, on
           })}
         </div>
       </div>
-      {replyMsg && reply && <ReplyComposer key={replyMsg.id} c={c} m={replyMsg} api={reply} onNotify={onNotify} onClose={() => setReplyTo(null)} />}
+      {replyMsg && reply && <ReplyComposer key={`${replyMsg.id}-${replyInit.length}`} c={c} m={replyMsg} api={reply} initial={replyInit} onNotify={onNotify} onClose={() => { setReplyTo(null); setReplyInit(''); }} />}
+      {clarify && reply && reply.clarify && <ClarityModal c={c} m={clarify} api={reply} onNotify={onNotify} onClose={() => setClarify(null)} onUseDraft={(t) => { const mm = clarify; setClarify(null); startReply(mm, t); }} />}
     </div>
   );
 }
@@ -1849,8 +1853,8 @@ function AttachPicker({ files, setFiles, onError, disabled }) {
 }
 
 /* ---------- Répondre à un mail (proposition de l'IA) ---------- */
-function ReplyComposer({ c, m, api, onClose, onNotify }) {
-  const [text, setText] = useState('');
+function ReplyComposer({ c, m, api, onClose, onNotify, initial }) {
+  const [text, setText] = useState(initial || '');
   const [consigne, setConsigne] = useState('');
   const [busy, setBusy] = useState(false);
   const [sending, setSending] = useState(false);
@@ -1866,7 +1870,7 @@ function ReplyComposer({ c, m, api, onClose, onNotify }) {
     catch (e) { setErr(`L’IA n’a pas pu proposer de réponse : ${(e && e.message) || e}`); }
     finally { setBusy(false); }
   };
-  useEffect(() => { if (!asked.current && !api.needsN8n) { asked.current = true; ask(''); } }, [api.needsN8n]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (!asked.current && !api.needsN8n && !initial) { asked.current = true; ask(''); } }, [api.needsN8n]); // eslint-disable-line react-hooks/exhaustive-deps
   const send = async () => {
     if (!text.trim() || sending) return;
     setSending(true); setErr('');
@@ -2030,6 +2034,246 @@ function NewMailModal({ api, initial, onClose, onNotify }) {
     </div>
   );
 }
+/* ---------- Analyse locale (repli du prototype, même structure que l'IA) ---------- */
+const MOIS = 'janvier|février|fevrier|mars|avril|mai|juin|juillet|août|aout|septembre|octobre|novembre|décembre|decembre';
+const DATE_RE = new RegExp(`((avant|d'ici|d’ici|au plus tard|jusqu'au|jusqu’au|le|du|pour)\\s+)?((lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)\\s+)?(\\d{1,2}(er)?\\s+(${MOIS})(\\s+\\d{4})?|\\d{1,2}/\\d{1,2}(/\\d{2,4})?)(\\s+(à|a)\\s+\\d{1,2}\\s?h(\\s?\\d{2})?)?|(avant|d'ici|d’ici)\\s+(lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche|demain|la fin de (la )?semaine|ce soir)(\\s+(midi|soir|matin))?|sous (quinzaine|huitaine|\\d+ jours)|(demain|ce soir|cette semaine|la semaine prochaine)`, 'gi');
+const ASK_RE = /(pourriez-vous|pouvez-vous|pourrais-tu|peux-tu|merci de|je vous remercie de|veuillez|il vous appartient|nous vous saurions gré|n['’]oubliez pas|il faudrait|il faut|j['’]ai besoin|nous avons besoin|serait-il possible|je vous demande|à nous (faire parvenir|transmettre|retourner)|il me manque|il nous manque|j['’]attends|nous attendons)/i;
+const PJ_RE = /(ci-joint|ci-jointe|en pièce jointe|en PJ|pièces? jointes?|joint(e|s)? au|vous trouverez|attestation|justificatif|facture|devis|contrat|RIB|relevé d'identité bancaire|bon de commande|\.pdf|\.docx?|\.xlsx?)/i;
+const POLI_RE = /^(bonjour|bonsoir|madame|monsieur|cher|chère|salut|hello|bien (cordialement|à vous)|cordialement|bonne (journée|soirée)|nous vous prions|je vous prie|veuillez agréer|je reste à votre disposition|n'hésitez pas|merci d'avance|merci par avance|à bientôt|belle journée)/i;
+const JARGON = [
+  [/nous vous saurions gré de bien vouloir/gi, 'merci de'], [/je vous saurais gré de bien vouloir/gi, 'merci de'], [/il vous appartient de/gi, 'vous devez'],
+  [/dans les meilleurs délais/gi, 'rapidement'], [/sous quinzaine/gi, 'dans les 15 jours'], [/sous huitaine/gi, 'dans les 8 jours'],
+  [/à défaut de/gi, 'sans'], [/le cas échéant/gi, 'si besoin'], [/afférent(e|s)? à/gi, 'pour'], [/en amont d[eu]/gi, 'avant'],
+  [/dans l['’]optique de/gi, 'pour'], [/suite à/gi, 'après'], [/procéder au règlement de/gi, 'payer'], [/faire parvenir/gi, 'envoyer'],
+  [/transmettre/gi, 'envoyer'], [/solde débiteur/gi, 'somme due'], [/en cours de validité/gi, 'à jour'], [/conformément à/gi, 'selon'],
+  [/par retour de courriel/gi, 'en répondant à ce mail'], [/courriel/gi, 'mail'], [/il serait souhaitable que/gi, 'il faudrait que'],
+  [/je reviens vers vous concernant/gi, 'je vous écris pour'], [/délai imparti/gi, 'délai donné'], [/opter pour/gi, 'choisir'], [/échelonnement/gi, 'paiement en plusieurs fois'],
+];
+const SIMPLE_ACT = [[/^(pourriez|pouvez)-vous (nous |me )?/i, ''], [/^(merci de|je vous remercie de|veuillez|il vous appartient de|nous vous saurions gré de bien vouloir) (nous |me )?/i, ''], [/^(n['’]oubliez pas de)\s*/i, ''], [/^(m['’]|me |nous )/i, ''], [/\s*\?$/, '']];
+
+function splitSentences(t) { return t.replace(/\r/g, '').split(/(?<=[.!?])\s+|\n{1,}/).map((s) => s.trim()).filter((s) => s.length > 2); }
+function parseHeader(raw) {
+  const m = { nom: '', email: '', objet: '', date: '' };
+  const lines = raw.split('\n'); let i = 0;
+  for (; i < Math.min(lines.length, 8); i += 1) {
+    const l = lines[i];
+    let r;
+    if ((r = l.match(/^(de|from)\s*:\s*(.*)$/i))) { const e = r[2].match(/^(.*?)\s*<([^>]+)>/); m.nom = (e ? e[1] : r[2]).replace(/"/g, '').trim(); m.email = e ? e[2] : (r[2].match(/\S+@\S+/) || [''])[0]; }
+    else if ((r = l.match(/^(objet|subject)\s*:\s*(.*)$/i))) m.objet = r[2].trim();
+    else if ((r = l.match(/^(date|envoyé|sent)\s*:\s*(.*)$/i))) m.date = r[2].trim();
+    else if ((r = l.match(/^(à|to|cc)\s*:/i))) { /* ignoré */ }
+    else if (l.trim() === '' && (m.nom || m.objet)) { i += 1; break; }
+    else if (!m.nom && !m.objet) break;
+  }
+  return { meta: m, body: lines.slice(m.nom || m.objet ? i : 0).join('\n').trim() };
+}
+function toAction(s) { let t = s; SIMPLE_ACT.forEach(([a, b]) => { t = t.replace(a, b); }); t = t.charAt(0).toUpperCase() + t.slice(1); return t.replace(/\s+/g, ' ').replace(/[.;,]$/, ''); }
+function simplify(s) { let t = s; JARGON.forEach(([a, b]) => { t = t.replace(a, b); }); return t; }
+function shortSentences(s) {
+  return s.split(/,\s+(?=(et |mais |car |afin |puis |ainsi |qui |sans |si ))|;\s+/i).filter((x) => x && !/^(et|mais|car|afin|puis|ainsi|qui|sans|si) $/i.test(x)).map((x) => x.trim()).filter(Boolean)
+    .map((x) => { const y = x.replace(/^(et|mais|car|puis|ainsi)\s+/i, ''); return y.charAt(0).toUpperCase() + y.slice(1).replace(/[,;]$/, ''); }).map((x) => (/[.!?:]$/.test(x) ? x : `${x}.`));
+}
+function analyseLocale(raw, prenom = 'Moi') {
+  const { meta, body } = parseHeader(raw);
+  const sents = splitSentences(body).filter((s) => !POLI_RE.test(s) && !/^[-–—_]{2,}/.test(s) && !/^\+?\d[\d\s.]{7,}$/.test(s));
+  const signLines = new Set(body.split('\n').slice(-4).map((l) => l.trim()));
+  const core = sents.filter((s) => !signLines.has(s) || s.length > 60);
+  const demandes = []; const questions = []; const echeances = []; const pjs = []; const seen = new Set();
+  core.forEach((s) => {
+    const isQ = /\?$/.test(s);
+    if (isQ) questions.push({ texte: s.length > 110 ? `${s.slice(0, 107)}…` : s, extrait: s.slice(0, 160) });
+    if (ASK_RE.test(s) || (isQ && /(pouvez|pourriez|merci|confirmer|envoyer|transmettre|valider|disponible)/i.test(s))) demandes.push({ texte: toAction(simplify(s)).slice(0, 120), type: ASK_RE.test(s) ? 'explicite' : 'implicite', extrait: s.slice(0, 160) });
+    DATE_RE.lastIndex = 0; let d;
+    while ((d = DATE_RE.exec(s))) { const k = d[0].toLowerCase(); if (!seen.has(k) && k.length > 3) { seen.add(k); echeances.push({ texte: toAction(simplify(s)).slice(0, 80), date_iso: null, date_texte: d[0], extrait: d[0] }); } }
+    const p = s.match(PJ_RE);
+    if (p) { const statut = /(ci-joint|vous trouverez|joint(e|s)? au|en pièce jointe|en PJ)/i.test(s) ? 'jointe' : ASK_RE.test(s) || isQ ? 'attendue' : 'mentionnée'; pjs.push({ nom: toAction(simplify(s)).slice(0, 70), statut, extrait: p[0] }); }
+  });
+  const resume = [];
+  if (core[0]) resume.push(simplify(core[0]).slice(0, 170));
+  demandes.slice(0, 2).forEach((x) => { if (resume.length < 3) resume.push(`À faire : ${x.texte.charAt(0).toLowerCase()}${x.texte.slice(1)}.`); });
+  if (resume.length < 3 && echeances[0]) resume.push(`Échéance repérée : ${echeances[0].date_texte}.`);
+  while (resume.length < 3 && core[resume.length]) resume.push(simplify(core[resume.length]).slice(0, 170));
+  const simple = core.map((s) => shortSentences(simplify(s)).join(' ')).join('\n\n');
+  const nom = meta.nom || 'l’expéditeur'; const p1 = (meta.nom || '').split(/\s+/)[0];
+  const salut = { cordial: `Bonjour${p1 ? ` ${p1}` : ''},`, formel: meta.nom ? 'Bonjour Madame, Monsieur,' : 'Madame, Monsieur,', concis: `Bonjour${p1 ? ` ${p1}` : ''},` };
+  const fin = { cordial: `Belle journée,\n${prenom}`, formel: `Bien cordialement,\n${prenom}`, concis: prenom };
+  const first = demandes[0] ? demandes[0].texte.charAt(0).toLowerCase() + demandes[0].texte.slice(1) : 'votre demande';
+  const q = questions[0] ? questions[0].texte : '';
+  const B = (c, f, k) => ({ cordial: `${salut.cordial}\n\n${c}\n\n${fin.cordial}`, formel: `${salut.formel}\n\n${f}\n\n${fin.formel}`, concis: `${salut.concis}\n\n${k}\n\n${fin.concis}` });
+  return {
+    langue: 'fr', moteur: 'local',
+    meta: { expediteur: { nom: meta.nom, email: meta.email, organisation: '' }, objet: meta.objet, date: meta.date, urgence: echeances.length ? 'moyenne' : 'faible', ton_percu: '' },
+    vues: { resume_3_points: resume.slice(0, 3), langage_simple: simple, actions: demandes.map((x) => ({ texte: x.texte, echeance: null })) },
+    engagements: { demandes, echeances, pieces_jointes: pjs, questions },
+    brouillons: {
+      accuser_reception: B('Merci pour votre message. Je regarde cela et je reviens vers vous rapidement.', 'Je vous remercie pour votre message, dont je prends bonne note. Je vous apporte une réponse dans les meilleurs délais.', 'Bien reçu, merci. Je reviens vers vous vite.'),
+      demander_precision: B(`Merci pour votre message. Pour bien avancer, pouvez-vous me préciser [le point à clarifier]${q ? ` concernant : « ${q} »` : ''} ?`, `Afin de donner suite à votre message, pourriez-vous me préciser [le point à clarifier] ?`, 'Pouvez-vous préciser [le point à clarifier] ?'),
+      decliner: B(`Merci pour votre message. Malheureusement, je ne vais pas pouvoir ${first} [raison, si souhaitée]. Merci de votre compréhension.`, `Je vous remercie pour votre message. Je ne suis malheureusement pas en mesure de donner une suite favorable à votre demande [raison, si souhaitée].`, `Désolé, je ne pourrai pas donner suite cette fois.`),
+      accepter: B(`C'est d'accord. Je m'occupe de : ${first}${echeances[0] && !first.includes(echeances[0].date_texte) ? ` (${echeances[0].date_texte})` : ''}.`, `Je vous confirme mon accord. Je ferai le nécessaire${echeances[0] ? ` ${echeances[0].date_texte}` : ' dans les délais indiqués'}.`, `D'accord, c'est noté.`),
+    },
+    avertissements: [`Analyse locale par règles : vérifiez les éléments repérés. ${nom !== 'l’expéditeur' ? '' : 'Expéditeur non trouvé : ajoutez une ligne « De : … » en tête.'}`.trim()],
+  };
+}
+
+
+/* ---------- Clarté d'un mail : vues de lecture, engagements, brouillons (rien n'est enregistré) ---------- */
+const CLARTE_CACHE = new Map(); // mémoire de la page uniquement
+const CL_PREFS_KEY = 'clarimail-clarte-lecture';
+const CL_FONTS = { std: 'inherit', atk: '"Atkinson Hyperlegible",Verdana,sans-serif', lex: 'Lexend,Verdana,sans-serif' };
+const CL_GROUPS = [['demandes', 'Demandes', 'bg-amber-200', 'cl-d'], ['echeances', 'Échéances et dates', 'bg-rose-200', 'cl-e'], ['pieces_jointes', 'Pièces jointes', 'bg-cyan-200', 'cl-p'], ['questions', 'Questions à traiter', 'bg-indigo-200', 'cl-q']];
+const CL_INTENTS = [['accuser_reception', 'Accuser réception'], ['demander_precision', 'Demander une précision'], ['decliner', 'Décliner poliment'], ['accepter', 'Valider / Accepter']];
+const CL_TONES = [['cordial', 'Cordial'], ['formel', 'Formel'], ['concis', 'Concis']];
+let clFontsLoaded = false;
+const loadClFonts = () => {
+  if (clFontsLoaded) return; clFontsLoaded = true;
+  const l = document.createElement('link'); l.rel = 'stylesheet';
+  l.href = 'https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&family=Lexend:wght@400;600&display=swap';
+  document.head.appendChild(l);
+};
+const clRaw = (c, m) => `De : ${c.name} <${c.email}>\nObjet : ${m.subject || ''}\nDate : ${fmtDate(m.date, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}\n\n${m.text || ''}`;
+const clDate = (iso) => { if (!iso) return ''; const [y, mo, d] = String(iso).split('-').map(Number); if (!y || !mo || !d) return String(iso); return new Date(y, mo - 1, d).toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' }); };
+const clValid = (a) => a && a.vues && a.engagements && a.brouillons && Array.isArray(a.vues.resume_3_points);
+
+function ClarityModal({ c, m, api, onClose, onUseDraft, onNotify }) {
+  const raw = clRaw(c, m);
+  const [a, setA] = useState(() => CLARTE_CACHE.get(m.id) || null);
+  const [err, setErr] = useState('');
+  const [view, setView] = useState('sum');
+  const [hl, setHl] = useState(true);
+  const [intent, setIntent] = useState('accuser_reception');
+  const [tone, setTone] = useState('cordial');
+  const [draft, setDraft] = useState('');
+  const [flash, setFlash] = useState('');
+  const [showPrefs, setShowPrefs] = useState(false);
+  const [prefs, setPrefs] = useState(() => { try { return { fs: 17, lh: 1.6, ff: 'std', hc: false, ...JSON.parse(localStorage.getItem(CL_PREFS_KEY) || '{}') }; } catch (e) { return { fs: 17, lh: 1.6, ff: 'std', hc: false }; } });
+  const setPref = (k, v) => setPrefs((p) => { const n = { ...p, [k]: v }; try { localStorage.setItem(CL_PREFS_KEY, JSON.stringify(n)); } catch (e) { /* stockage indisponible */ } return n; });
+  useEffect(() => { if (prefs.ff !== 'std') loadClFonts(); }, [prefs.ff]);
+  const run = async () => {
+    setErr(''); setA(null);
+    let res = null;
+    try { res = await api.clarify(c, m, raw); } catch (e) { setErr(`L’IA n’a pas répondu (${(e && e.message) || e}) : analyse locale affichée à la place.`); }
+    if (!clValid(res)) { res = analyseLocale(raw, (ME.name || '').split(' ')[0] || 'Moi'); res.moteur = 'local'; }
+    CLARTE_CACHE.set(m.id, res); setA(res);
+  };
+  useEffect(() => { if (!a) run(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (a) setDraft(((a.brouillons[intent] || {})[tone]) || ''); }, [a, intent, tone]);
+  useEffect(() => { const k = (e) => { if (e.key === 'Escape') onClose(); }; window.addEventListener('keydown', k); return () => window.removeEventListener('keydown', k); }, [onClose]);
+
+  const read = { fontSize: `${prefs.fs}px`, lineHeight: prefs.lh, fontFamily: CL_FONTS[prefs.ff], letterSpacing: prefs.ff === 'std' ? undefined : '.01em', wordSpacing: prefs.ff === 'lex' ? '.06em' : undefined };
+  const hc = prefs.hc;
+  // Original avec surlignage des extraits retrouvés mot pour mot (un extrait introuvable n'est jamais surligné)
+  const parts = (() => {
+    if (!a || !hl) return [{ t: raw }];
+    const spans = [];
+    CL_GROUPS.forEach(([k, , , cls]) => (a.engagements[k] || []).forEach((it, i) => { const x = it.extrait; const at = x ? raw.indexOf(x) : -1; if (at >= 0) spans.push({ a: at, b: at + x.length, cls, id: `${k}-${i}` }); }));
+    spans.sort((p, q) => p.a - q.a || q.b - p.b);
+    const out = []; let pos = 0; let last = null; const alias = {};
+    spans.forEach((sp) => { if (sp.a < pos) { if (last) alias[sp.id] = last.id; return; } out.push({ t: raw.slice(pos, sp.a) }, { t: raw.slice(sp.a, sp.b), cls: sp.cls, id: sp.id }); pos = sp.b; last = sp; });
+    out.push({ t: raw.slice(pos) }); out.alias = alias;
+    return out;
+  })();
+  const goTo = (id) => {
+    setView('orig'); setHl(true);
+    setTimeout(() => {
+      const el = document.getElementById(`cl-${id}`) || document.getElementById(`cl-${(parts.alias || {})[id]}`);
+      if (el) { el.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); setFlash(el.id); setTimeout(() => setFlash(''), 2000); }
+    }, 60);
+  };
+  const copy = async () => { try { await navigator.clipboard.writeText(draft); onNotify('Réponse copiée'); } catch (e) { onNotify('Copie impossible : sélectionnez le texte puis Ctrl + C'); } };
+  const tabs = [['orig', 'Original'], ['sum', 'Résumé en 3 points'], ['simple', 'Langage simple'], ['act', `Actions${a ? ` (${a.vues.actions.length})` : ''}`]];
+  const onTabKey = (e) => {
+    const i = tabs.findIndex(([k]) => k === view); let n = null;
+    if (e.key === 'ArrowRight') n = (i + 1) % tabs.length; else if (e.key === 'ArrowLeft') n = (i - 1 + tabs.length) % tabs.length;
+    if (n !== null) { e.preventDefault(); setView(tabs[n][0]); setTimeout(() => { const t = document.getElementById(`cl-tab-${tabs[n][0]}`); if (t) t.focus(); }, 0); }
+  };
+  const chip = (on) => `inline-flex h-10 items-center rounded-full border px-3.5 text-sm font-semibold ${on ? 'border-blue-600 bg-blue-600 text-white' : 'border-zinc-300 bg-white text-zinc-700 hover:border-zinc-400'}`;
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black bg-opacity-40 sm:items-center sm:p-4" onClick={onClose}>
+      <div role="dialog" aria-modal="true" aria-labelledby="cl-title" onClick={(e) => e.stopPropagation()}
+        className={`cl-box flex h-[94dvh] w-full max-w-6xl flex-col overflow-hidden rounded-t-2xl shadow-2xl sm:h-[90vh] sm:rounded-2xl ${hc ? 'cl-hc' : 'bg-white'}`}>
+        <header className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-zinc-200 px-4 py-3">
+          <Glasses className="h-5 w-5 shrink-0 text-blue-600" />
+          <div className="min-w-0 flex-1">
+            <h2 id="cl-title" className="truncate text-base font-semibold text-zinc-900">Lire clairement · {m.subject || '(sans objet)'}</h2>
+            <p className="truncate text-xs text-zinc-500">{c.name} · 🔒 Analyse non enregistrée{a && a.moteur === 'local' ? ' · analyse locale par règles' : a ? ' · analyse IA' : ''}</p>
+          </div>
+          <button onClick={() => setShowPrefs((v) => !v)} aria-expanded={showPrefs} aria-controls="cl-prefs" className="inline-flex h-10 items-center gap-1 rounded-lg border border-zinc-300 px-2.5 text-sm font-semibold text-zinc-700 sm:hidden"><span aria-hidden="true">Aa</span><span className="sr-only">Confort de lecture</span></button>
+          <button onClick={onClose} aria-label="Fermer" className="grid h-10 w-10 place-items-center rounded-lg text-zinc-500 hover:bg-zinc-100"><X className="h-5 w-5" /></button>
+          <div id="cl-prefs" role="group" aria-label="Confort de lecture" className={`${showPrefs ? 'flex' : 'hidden'} w-full flex-wrap sm:flex items-center gap-x-4 gap-y-2 text-sm text-zinc-700`}>
+            <label className="flex items-center gap-2">Taille<input type="range" min="14" max="26" value={prefs.fs} onChange={(e) => setPref('fs', +e.target.value)} className="w-24 accent-blue-600" /><span className="w-10 tabular-nums font-semibold">{prefs.fs} px</span></label>
+            <label className="flex items-center gap-2">Interlignage<input type="range" min="1.3" max="2.2" step="0.1" value={prefs.lh} onChange={(e) => setPref('lh', Math.round(+e.target.value * 10) / 10)} className="w-24 accent-blue-600" /><span className="w-8 tabular-nums font-semibold">{String(prefs.lh).replace('.', ',')}</span></label>
+            <label className="flex items-center gap-2">Police
+              <select value={prefs.ff} onChange={(e) => setPref('ff', e.target.value)} className="h-9 rounded-lg border border-zinc-300 bg-white px-2 text-sm">
+                <option value="std">Standard</option><option value="atk">Atkinson Hyperlegible (basse vision)</option><option value="lex">Lexend (lecture fluide, dyslexie)</option>
+              </select></label>
+            <label className="flex items-center gap-2"><input type="checkbox" checked={hc} onChange={(e) => setPref('hc', e.target.checked)} className="h-5 w-5 accent-blue-600" />Contraste élevé</label>
+          </div>
+        </header>
+        {err && <p role="alert" className="flex gap-2 border-b border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-800"><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />{err}</p>}
+        {!a ? (
+          <div className="grid flex-1 place-items-center text-sm text-zinc-500"><span className="inline-flex items-center gap-2"><Loader2 className="h-5 w-5 animate-spin" />Analyse du mail…</span></div>
+        ) : (
+          <div className="grid min-h-0 flex-1 grid-cols-1 overflow-y-auto lg:grid-cols-[minmax(0,1fr)_360px] lg:overflow-hidden">
+            <section className="flex flex-col lg:min-h-0 lg:border-r lg:border-zinc-200">
+              <div role="tablist" aria-label="Niveau de lecture" onKeyDown={onTabKey} className="flex shrink-0 gap-1 overflow-x-auto border-b border-zinc-200 px-3">
+                {tabs.map(([k, l]) => <button key={k} id={`cl-tab-${k}`} role="tab" aria-selected={view === k} tabIndex={view === k ? 0 : -1} aria-controls="cl-view" onClick={() => setView(k)} className={`h-12 shrink-0 border-b-[3px] px-3 text-sm font-semibold ${view === k ? 'border-blue-600 text-zinc-900' : 'border-transparent text-zinc-500 hover:text-zinc-800'}`}>{l}</button>)}
+              </div>
+              <div id="cl-view" role="tabpanel" aria-labelledby={`cl-tab-${view}`} tabIndex={0} className="px-5 py-5 lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
+                <div style={read} className="max-w-[68ch] text-zinc-900">
+                  {view === 'orig' && (<>
+                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2 font-sans text-sm" style={{ fontSize: 14, lineHeight: 1.4, fontFamily: 'inherit' }}>
+                      <label className="flex items-center gap-2 font-medium"><input type="checkbox" checked={hl} onChange={(e) => setHl(e.target.checked)} className="h-5 w-5 accent-blue-600" />Surligner les engagements</label>
+                      <span className="flex flex-wrap gap-1.5 text-xs" aria-hidden="true">{CL_GROUPS.map(([, l, , cls]) => <span key={cls} className={`${cls} rounded px-1.5 py-0.5`}>{l.split(' ')[0]}</span>)}</span>
+                    </div>
+                    <div className="whitespace-pre-wrap break-words">{parts.map((p, i) => (p.cls ? <mark key={i} id={`cl-${p.id}`} className={`${p.cls} rounded px-0.5 ${flash === `cl-${p.id}` ? 'cl-flash' : ''}`}>{p.t}</mark> : <React.Fragment key={i}>{p.t}</React.Fragment>))}</div>
+                  </>)}
+                  {view === 'sum' && <ol className="space-y-3">{a.vues.resume_3_points.map((pt, i) => <li key={i} className="flex gap-3"><span className="mt-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-full bg-blue-600 text-sm font-bold text-white">{i + 1}</span><span>{pt}</span></li>)}</ol>}
+                  {view === 'simple' && String(a.vues.langage_simple || '').split(/\n{2,}/).map((pg, i) => <p key={i} className="mb-[0.9em] whitespace-pre-line">{pg}</p>)}
+                  {view === 'act' && (a.vues.actions.length ? (
+                    <ul>{a.vues.actions.map((x, i) => <li key={i} className="flex items-start gap-3 border-b border-zinc-200 py-2"><input id={`cl-a${i}`} type="checkbox" className="cl-chk mt-1.5 h-5 w-5 shrink-0 accent-blue-600" /><label htmlFor={`cl-a${i}`} className="flex-1 cursor-pointer">{x.texte}</label>{x.echeance && <span className="shrink-0 rounded-full bg-rose-100 px-2 py-0.5 text-xs font-bold text-rose-800">{clDate(x.echeance)}</span>}</li>)}</ul>
+                  ) : <p>Aucune action demandée dans ce mail.</p>)}
+                  {view !== 'orig' && (a.avertissements || []).filter(Boolean).length > 0 && <p className="mt-4 text-sm text-zinc-500" style={{ fontSize: 13 }}>ℹ︎ {a.avertissements.join(' ')}</p>}
+                </div>
+              </div>
+            </section>
+            <aside className="flex flex-col border-t border-zinc-200 lg:min-h-0 lg:overflow-y-auto lg:border-t-0">
+              <div className="border-b border-zinc-200 px-4 py-3">
+                <h3 className="text-sm font-semibold text-zinc-900">Engagements <span className="font-normal text-zinc-500">· touchez pour voir dans l’original</span></h3>
+                {CL_GROUPS.map(([k, label, sw]) => {
+                  const list = a.engagements[k] || [];
+                  return (
+                    <div key={k} className="mt-3">
+                      <div className="flex items-center gap-2 text-xs font-semibold text-zinc-600"><span className={`h-2.5 w-2.5 rounded-sm ${sw}`} aria-hidden="true" />{label}<span className="ml-auto tabular-nums">{list.length}</span></div>
+                      {list.length ? list.map((it, i) => {
+                        const tag = k === 'echeances' ? (it.date_iso ? clDate(it.date_iso) : it.date_texte) : k === 'pieces_jointes' ? it.statut : k === 'demandes' ? it.type : '';
+                        return <button key={i} onClick={() => goTo(`${k}-${i}`)} className="mt-1 flex min-h-[40px] w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left text-sm text-zinc-800 hover:bg-zinc-100"><span className="flex-1">{it.texte || it.nom}</span>{tag && <span className={`shrink-0 rounded-full border px-1.5 text-[11px] font-semibold ${k === 'pieces_jointes' && it.statut === 'attendue' ? 'border-rose-400 text-rose-700' : 'border-zinc-300 text-zinc-600'}`}>{tag}</span>}</button>;
+                      }) : <p className="px-2 py-1 text-xs text-zinc-400">Rien de repéré.</p>}
+                    </div>
+                  );
+                })}
+              </div>
+              <div className="px-4 py-3">
+                <h3 className="text-sm font-semibold text-zinc-900">Aide à la réponse</h3>
+                <div role="group" aria-label="Intention" className="mt-2 flex flex-wrap gap-1.5">{CL_INTENTS.map(([k, l]) => <button key={k} aria-pressed={intent === k} onClick={() => setIntent(k)} className={chip(intent === k)}>{l}</button>)}</div>
+                <div role="group" aria-label="Ton" className="mt-2 flex flex-wrap gap-1.5">{CL_TONES.map(([k, l]) => <button key={k} aria-pressed={tone === k} onClick={() => setTone(k)} className={chip(tone === k)}>{l}</button>)}</div>
+                <label htmlFor="cl-draft" className="sr-only">Brouillon de réponse</label>
+                <textarea id="cl-draft" value={draft} onChange={(e) => setDraft(e.target.value)} style={{ ...read, fontSize: Math.min(prefs.fs, 18) }} className="mt-2 h-44 w-full resize-y rounded-lg border border-zinc-300 bg-zinc-50 p-3 text-zinc-900 outline-none focus:border-zinc-400 focus:ring-2 focus:ring-zinc-200" />
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <button onClick={copy} className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3 text-sm font-semibold text-zinc-800 hover:bg-zinc-50"><Copy className="h-4 w-4" />Copier la réponse</button>
+                  {onUseDraft && <button onClick={() => onUseDraft(draft)} className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-blue-600 px-3 text-sm font-semibold text-white hover:bg-blue-700"><Reply className="h-4 w-4" />Répondre avec ce texte</button>}
+                  {a.moteur !== 'local' && <button onClick={run} className="inline-flex h-10 items-center gap-1.5 rounded-lg px-2 text-sm text-zinc-600 hover:bg-zinc-100"><RefreshCw className="h-4 w-4" />Relancer</button>}
+                </div>
+                <p className="mt-2 text-xs text-zinc-500">Vérifiez les passages entre crochets avant d’envoyer.</p>
+              </div>
+            </aside>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function ForwardModal({ c, m, api, onClose, onNotify }) {
   const [f, setF] = useState({ a: '', cc: '', texte: '' });
   const [showCc, setShowCc] = useState(false);
@@ -3510,6 +3754,11 @@ export default function Clarimail() {
   };
   const replyApi = {
     archive: archiveThreads,
+    clarify: async (c, m, raw) => {
+      if (!live || !isAppsScript(config && config.n8n)) { await new Promise((res) => setTimeout(res, 300)); return null; } // démo : analyse locale
+      const j = await callN8n({ action: 'clarifier', prenom: (ME.name || '').split(' ')[0], email: raw });
+      return j.analyse || null;
+    },
     live,
     canForward: (m) => !live || (isAppsScript(config && config.n8n) && Boolean(m.providerId)),
     forward: (c, m) => setForwarding({ c, m }),
