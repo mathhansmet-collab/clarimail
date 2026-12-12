@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Mail, Users, FileText, Sparkles, RefreshCw, Search, X, ChevronLeft, Paperclip, Eye, Send,
   PanelRightClose, PanelRightOpen, Menu, Receipt, FileSignature, FileSpreadsheet, LayoutGrid, List,
-  MessageSquare, CheckCircle2, Plus, ArrowUpRight, Inbox, Image as ImageIcon, History, Loader2,
+  MessageSquare, CheckCircle2, Check, Plus, ArrowUpRight, Inbox, Image as ImageIcon, History, Loader2,
   Settings, LogOut, AlertTriangle, Database, ExternalLink,
   ListChecks, Circle, Download, ArrowUpDown, ChevronDown, Trash2, MoreHorizontal, Reply, Copy, Moon, Sun, Monitor, LayoutList, Rows3, SquarePen, ShieldAlert, ShieldCheck, Forward, Phone, Globe, MapPin, Link2, Glasses, Archive, ArchiveRestore, Wallet, Newspaper, Tag, BellOff, Undo2, Folder, FolderOpen, ChevronRight, LogIn,
 } from 'lucide-react';
@@ -594,8 +594,11 @@ function ContactCard({ c, active, onClick, hideCat, checked, selecting, onCheck 
   return (
     <div className="group relative">
     {onCheck && (
-      <label title={checked ? 'Désélectionner' : 'Sélectionner'} className={`absolute left-3.5 top-3.5 z-10 grid h-10 w-10 cursor-pointer place-items-center rounded-full transition-opacity ${checked || selecting ? 'bg-white opacity-100 ring-1 ring-zinc-300' : 'opacity-0 group-hover:bg-white group-hover:opacity-100 group-hover:ring-1 group-hover:ring-zinc-300 focus-within:bg-white focus-within:opacity-100'}`}>
-        <input type="checkbox" checked={Boolean(checked)} onChange={() => onCheck(c.id)} aria-label={`Sélectionner la discussion avec ${c.name}`} className="h-5 w-5 cursor-pointer accent-blue-600" />
+      <label title={checked ? 'Désélectionner' : 'Sélectionner'} className={`absolute left-3.5 top-3.5 z-10 h-10 w-10 cursor-pointer transition-opacity duration-150 ${checked || selecting ? 'opacity-100' : 'opacity-0 focus-within:opacity-100 group-hover:opacity-100'}`}>
+        <input type="checkbox" checked={Boolean(checked)} onChange={() => onCheck(c.id)} aria-label={`Sélectionner la discussion avec ${c.name}`} className="peer sr-only" />
+        <span aria-hidden="true" className={`cm-check grid h-10 w-10 place-items-center rounded-full transition-all duration-150 peer-focus-visible:ring-2 peer-focus-visible:ring-blue-500 peer-focus-visible:ring-offset-2 ${checked ? 'cm-on bg-blue-600 text-white shadow-sm' : 'cm-unc border-2 border-dashed border-zinc-400 bg-white text-transparent hover:border-blue-500'}`}>
+          <Check className="h-5 w-5" strokeWidth={3} />
+        </span>
       </label>
     )}
     <button id={`card-${c.id}`} onClick={onClick} className={`w-full scroll-mt-24 rounded-xl border p-3.5 text-left transition-all ${checked ? 'border-blue-400 bg-blue-50 ring-1 ring-blue-300' : active ? 'border-blue-300 bg-blue-50 ring-1 ring-blue-200' : fresh ? 'border-blue-200 bg-white shadow-sm hover:border-blue-300' : 'border-zinc-200 bg-white hover:border-zinc-300 hover:shadow-sm'}`}>

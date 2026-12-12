@@ -36,3 +36,11 @@ mark.cl-d,mark.cl-e,mark.cl-p,mark.cl-q{color:inherit;-webkit-box-decoration-bre
 .cl-hc [aria-pressed="true"] *{color:#000!important;background-color:transparent!important}
 .cl-hc .cl-flash{outline-color:#ffeb3b}
 .cl-hc ol li>span:first-child{background-color:#ffeb3b!important;color:#000!important}
+/* Case à cocher des discussions */
+.cm-check.cm-on{animation:cm-pop .18s ease-out}
+@keyframes cm-pop{0%{transform:scale(.8)}60%{transform:scale(1.08)}100%{transform:scale(1)}}
+.cm-check.cm-unc{background:#fff!important}.cm-check.cm-unc:hover{color:#93c5fd}
+.dark .cm-check.cm-unc{background:#18181b!important;border-color:#71717a!important}
+.dark .cm-check.cm-unc:hover{border-color:#60a5fa;color:#3b82f6}
+.dark .cm-check.cm-on{background:#3b82f6;color:#fff}
+.cm-check{opacity:1!important}
