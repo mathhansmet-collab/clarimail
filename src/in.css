@@ -19,3 +19,6 @@ html,body,#root{height:100%;margin:0}body{font-family:Inter,ui-sans-serif,system
 .dark .cm-link.cm-mine:hover,.dark .cm-link.cm-btn.cm-mine:hover{background:#dbeafe}
 .dark .cm-link.cm-btn{background:#3b82f6;color:#fff;border-color:#3b82f6}
 .cm-off{text-decoration:underline dotted;opacity:.75}
+@keyframes cm-sheet-up{from{transform:translateY(100%)}to{transform:translateY(0)}}
+.cm-sheet{animation:cm-sheet-up .25s cubic-bezier(.2,.8,.2,1);padding-bottom:env(safe-area-inset-bottom)}
+@media (prefers-reduced-motion:reduce){.cm-sheet{animation:none}}

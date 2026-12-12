@@ -828,7 +828,7 @@ function Thread({ c, highlight, activeMsg, onBack, onAttachments, onCategory, on
   return (
     <div className="flex h-full min-h-0 flex-col bg-white">
       <div className="flex items-center gap-3 border-b border-zinc-200 px-4 py-3">
-        <button onClick={onBack} className="-ml-1 rounded-md p-1.5 text-zinc-500 hover:bg-zinc-100 xl:hidden" aria-label="Retour"><ChevronLeft className="h-5 w-5" /></button>
+        <button onClick={onBack} className="-ml-1 inline-flex shrink-0 items-center gap-0.5 rounded-md py-1.5 pl-1 pr-2 text-sm font-medium text-blue-600 hover:bg-zinc-100 xl:hidden" aria-label="Retour à la liste"><ChevronLeft className="h-5 w-5" /><span className="hidden min-[380px]:inline">Retour</span></button>
         <Avatar c={c} size="h-10 w-10 text-sm" />
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
@@ -2972,6 +2972,7 @@ export default function Clarimail() {
   const [side, setSide] = useState(null); // { ids, current, msgId } : pièces jointes affichées à droite
   const [confirm, setConfirm] = useState(null);
   const [wide, setWide] = useState(() => (typeof window === 'undefined' ? true : window.innerWidth >= 1024));
+  const [phone, setPhone] = useState(() => (typeof window === 'undefined' ? false : window.innerWidth < 768));
   // Panneau IA : ouvert/fermé mémorisé (ouverture auto seulement sur grand écran)
   const [assistant, setAssistant] = useState(() => {
     if (typeof window === 'undefined') return true;
@@ -3023,7 +3024,7 @@ export default function Clarimail() {
   } : null;
 
   useEffect(() => {
-    const r = () => setWide(window.innerWidth >= 1024);
+    const r = () => { setWide(window.innerWidth >= 1024); setPhone(window.innerWidth < 768); };
     window.addEventListener('resize', r);
     return () => window.removeEventListener('resize', r);
   }, []);
@@ -3603,7 +3604,7 @@ export default function Clarimail() {
             {query && <button onClick={() => setQuery('')} aria-label="Effacer la recherche"><X className="h-4 w-4 text-zinc-400" /></button>}
           </label>
           <button onClick={() => toggleAssistant()} aria-pressed={assistant} title={assistant ? 'Replier l’assistant IA' : 'Ouvrir l’assistant IA'}
-            className={`inline-flex h-9 items-center gap-1.5 rounded-lg px-3 text-sm font-semibold transition-colors ${assistant ? 'bg-blue-600 text-white hover:bg-blue-700' : 'border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100'}`}>
+            className={`hidden h-9 items-center gap-1.5 md:inline-flex rounded-lg px-3 text-sm font-semibold transition-colors ${assistant ? 'bg-blue-600 text-white hover:bg-blue-700' : 'border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100'}`}>
             <Sparkles className="h-4 w-4" />IA{assistant ? <PanelRightClose className="hidden h-4 w-4 sm:block" /> : <PanelRightOpen className="hidden h-4 w-4 sm:block" />}
           </button>
         </header>
@@ -3640,6 +3641,11 @@ export default function Clarimail() {
                 : <TodoView list={todos} query={query} onToggle={toggleAction} onOpen={openMessage} />}
         </div>
 
+        {/* Téléphone : bouton flottant de l'assistant IA */}
+        {phone && !assistant && (
+          <button onClick={() => toggleAssistant(true)} aria-label="Ouvrir l’assistant IA" className="fixed right-4 z-30 grid h-12 w-12 place-items-center rounded-full bg-white text-xl text-blue-600 shadow-lg ring-1 ring-blue-200 hover:bg-blue-50"
+            style={{ bottom: tab === 'contacts' && selected ? 'calc(1rem + env(safe-area-inset-bottom))' : 'calc(8.5rem + env(safe-area-inset-bottom))' }}>✨</button>
+        )}
         {/* Téléphone : barre d'onglets en bas + bouton « écrire » */}
         {!(tab === 'contacts' && selected) && (
           <>
@@ -3676,8 +3682,9 @@ export default function Clarimail() {
       )}
       {!side && assistant && wide && <div className="shrink-0" style={{ width: 340 }}><Assistant key={`a-${live}`} ai={assistantAi} thread={assistantThread} onReply={replyFromAssistant} onOpen={openCard} onClose={() => toggleAssistant(false)} /></div>}
       {!side && assistant && !wide && (
-        <div className="fixed inset-0 z-40 flex justify-end bg-black bg-opacity-30" onClick={() => toggleAssistant(false)}>
-          <div className="h-full w-full max-w-sm shadow-2xl" onClick={(e) => e.stopPropagation()}><Assistant key={`a-${live}`} ai={assistantAi} thread={assistantThread} onReply={replyFromAssistant} overlay onOpen={openCard} onClose={() => toggleAssistant(false)} /></div>
+        <div className={`fixed inset-0 z-40 flex bg-black bg-opacity-30 ${phone ? 'items-end' : 'justify-end'}`} onClick={() => toggleAssistant(false)}>
+          <div role="region" aria-label="Assistant IA" className={phone ? 'cm-sheet relative h-[92dvh] w-full overflow-hidden rounded-t-2xl shadow-2xl' : 'h-full w-full max-w-sm shadow-2xl'} onClick={(e) => e.stopPropagation()}>
+            {phone && <div aria-hidden="true" className="absolute left-1/2 top-1.5 z-10 h-1 w-10 -translate-x-1/2 rounded-full bg-zinc-300" />}<Assistant key={`a-${live}`} ai={assistantAi} thread={assistantThread} onReply={replyFromAssistant} overlay onOpen={openCard} onClose={() => toggleAssistant(false)} /></div>
         </div>
       )}
 
