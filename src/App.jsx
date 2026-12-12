@@ -2653,6 +2653,18 @@ const readConfig = () => {
 };
 const writeConfig = (c) => { try { if (c) { localStorage.setItem(CONFIG_KEY, JSON.stringify(c)); localStorage.removeItem(DEMO_KEY); } else { localStorage.removeItem(CONFIG_KEY); if (DEFAULT_CONFIG) localStorage.setItem(DEMO_KEY, '1'); } } catch (e) { /* stockage indisponible */ } };
 const SYNC_FIELDS = ['name', 'gmail', 'outlook', 'n8n'];
+// Session : renouvelée si elle expire dans moins de 2 minutes ; null si impossible (il faut se reconnecter)
+const AUTH_ERR = /jwt|expired|session (clarimail )?(non reconnue|expirée)|invalid (token|claim)|\b401\b|not authenticated|refresh token/i;
+async function freshSession(sb) {
+  const { data } = await sb.auth.getSession();
+  const s = data && data.session;
+  if (!s) return null;
+  if (s.expires_at && s.expires_at * 1000 - Date.now() < 120000) {
+    const { data: d, error } = await sb.auth.refreshSession();
+    return error || !d.session ? null : d.session;
+  }
+  return s;
+}
 let client = null; let clientKey = '';
 const getClient = (cfg) => {
   if (!client || clientKey !== cfg.url + cfg.key) { client = createClient(cfg.url, cfg.key, { auth: { flowType: 'pkce', detectSessionInUrl: true, persistSession: true } }); clientKey = cfg.url + cfg.key; }
@@ -2976,6 +2988,7 @@ export default function Clarimail() {
   const [toast, setToast] = useState(null);
   const [theme, setTheme] = useState(readTheme);
   const [recovery, setRecovery] = useState(false);
+  const [authLost, setAuthLost] = useState(false);
   const [spamCount, setSpamCount] = useState(0);
   const [promoCount, setPromoCount] = useState(0);
   const [trashCount, setTrashCount] = useState(0);
@@ -3033,7 +3046,7 @@ export default function Clarimail() {
       })
       : Promise.resolve();
     debut.then(() => sb.auth.getSession()).then(({ data }) => { if (alive) { setSession(data.session); setAuthReady(true); } });
-    const { data: sub } = sb.auth.onAuthStateChange((ev, s) => { if (!alive) return; setSession(s); if (ev === 'PASSWORD_RECOVERY') setRecovery(true); });
+    const { data: sub } = sb.auth.onAuthStateChange((ev, s) => { if (!alive) return; setSession(s); if (ev === 'PASSWORD_RECOVERY') setRecovery(true); if (s && (ev === 'TOKEN_REFRESHED' || ev === 'SIGNED_IN')) setAuthLost(false); });
     return () => { alive = false; sub.subscription.unsubscribe(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [config ? `${config.url}|${config.key}` : '']);
@@ -3060,7 +3073,7 @@ export default function Clarimail() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session && session.user && session.user.id, config && config.n8n, config && config.name, config && config.gmail, config && config.outlook]);
 
-  const load = async (silent) => {
+  const load = async (silent, retried = false) => {
     if (!config) return;
     lastLoadRef.current = Date.now();
     const sb = getClient(config);
@@ -3078,10 +3091,30 @@ export default function Clarimail() {
       setScan((s) => ({ ...s, last: `Mis à jour à ${fmtTime(new Date())}` }));
       if (!silent) notify(`${messages.length} e-mails et ${documents.length} documents chargés`);
     } catch (e) {
-      setLoadError(e.message || String(e));
+      const msg = e.message || String(e);
+      if (AUTH_ERR.test(msg) || e.status === 401 || e.code === 'PGRST301') {
+        if (!retried) { const { data: d, error } = await sb.auth.refreshSession(); if (!error && d.session) { setLoading(false); load(silent, true); return; } }
+        setAuthLost(true);
+      } else setLoadError(msg);
     } finally {
       setLoading(false);
     }
+  };
+  // Retour sur l'onglet / l'appli après une mise en veille : on vérifie la session tout de suite
+  useEffect(() => {
+    if (!live) return undefined;
+    const check = () => {
+      if (document.visibilityState !== 'visible') return;
+      freshSession(getClient(config)).then((s) => { if (!s) setAuthLost(true); }).catch(() => {});
+    };
+    document.addEventListener('visibilitychange', check);
+    window.addEventListener('online', check);
+    return () => { document.removeEventListener('visibilitychange', check); window.removeEventListener('online', check); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [live, config && config.url]);
+  const reconnect = async () => {
+    try { await getClient(config).auth.signOut({ scope: 'local' }); } catch (e) { /* déjà déconnecté */ }
+    setAuthLost(false); setSession(null);
   };
 
   // Chargement après connexion + mise à jour en temps réel
@@ -3270,19 +3303,25 @@ export default function Clarimail() {
   };
 
   // ---- Réponses proposées par l'IA (via le workflow n8n « Clarimail - Reponses »)
-  const callN8n = async (payload, hook = 'clarimail-reponse') => {
+  const callN8n = async (payload, hook = 'clarimail-reponse', retried = false) => {
     const script = isAppsScript(config.n8n);
     const base = String(config.n8n || '').trim().replace(/\/webhook.*$/, '').replace(/\/+$/, '');
     const url = script ? base : `${base}/webhook/${hook}`;
-    const { data } = await getClient(config).auth.getSession();
-    if (!data.session) throw new Error('session expirée : reconnectez-vous');
+    const sess = await freshSession(getClient(config));
+    if (!sess) { setAuthLost(true); throw new Error('session expirée : cliquez sur « Reconnecter le compte »'); }
     let r;
     try {
-      r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=UTF-8' }, body: JSON.stringify({ ...payload, hook, token: data.session.access_token, apikey: config.key }) });
+      r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=UTF-8' }, body: JSON.stringify({ ...payload, hook, token: sess.access_token, apikey: config.key }) });
     } catch (e) { throw new Error(script ? 'le script Google ne répond pas : vérifiez l’adresse dans Réglages et que le déploiement autorise « Tout le monde »' : 'n8n est injoignable : vérifiez l’adresse dans Réglages et que le workflow « Clarimail - Reponses » est publié'); }
     if (r.status === 404) throw new Error(`workflow « ${hook === 'clarimail-fichier' ? 'Clarimail - Fichiers' : 'Clarimail - Reponses'} » introuvable : importez-le dans n8n puis cliquez sur Publish`);
     const j = await r.json().catch(() => null);
     if (!j) throw new Error(script ? 'réponse inattendue du script Google : redéployez-le (Déployer > Gérer les déploiements) avec l’accès « Tout le monde »' : `réponse inattendue de n8n (code ${r.status})`);
+    if (r.status === 401 || (!j.ok && AUTH_ERR.test(String(j.erreur || '')))) {
+      // jeton refusé : un renouvellement, puis une seule nouvelle tentative
+      if (!retried) { const { data: d, error } = await getClient(config).auth.refreshSession(); if (!error && d.session) return callN8n(payload, hook, true); }
+      setAuthLost(true);
+      throw new Error('session expirée : cliquez sur « Reconnecter le compte »');
+    }
     if (!j.ok) {
       const e = String(j.erreur || 'erreur dans n8n').replace(/\s*\[line \d+\]\s*$/, '');
       if (!script && /payment required|402|credit|quota|billing/i.test(e)) throw new Error('n8n refuse l’appel à Claude (crédits IA épuisés ou modèle non inclus). Dans le bloc « Claude - proposer », choisissez le même modèle que dans « Claude - tri », ou utilisez une clé API Anthropic');
@@ -3542,6 +3581,12 @@ export default function Clarimail() {
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-900">
             <span className="min-w-0 flex-1"><b className="font-semibold">Mode démo</b> : données fictives.</span>
             <button onClick={goConnect} className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-zinc-900 px-3 text-sm font-medium text-white hover:bg-zinc-800">{DEFAULT_CONFIG ? 'Se connecter' : 'Connecter ma base Supabase'}</button>
+          </div>
+        )}
+        {authLost && live && (
+          <div role="alert" className="flex flex-wrap items-center gap-2 border-b border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-900">
+            <AlertTriangle className="h-4 w-4 shrink-0" /><span className="min-w-0 flex-1"><b>Connexion expirée.</b> Vos mails ne se mettent plus à jour tant que vous ne vous reconnectez pas.</span>
+            <button onClick={reconnect} className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-amber-600 px-3 font-semibold text-white hover:bg-amber-700"><LogIn className="h-4 w-4" />Reconnecter le compte</button>
           </div>
         )}
         {loadError && (
