@@ -75,6 +75,7 @@ function synchroniser() {
     if (garder.length) GmailApp.search(`after:${depuis - 120} category:promotions {${garder.slice(-40).map((e) => `from:${e}`).join(' ')}}`, 0, 20).forEach((t) => threads.push(t));
     nettoyerSilence_();
     autoCorbeille_();
+    try { nettoyerTransferts_(); } catch (e) { Logger.log(`Transferts : ${e.message}`); }
     const msgs = [];
     threads.forEach((t) => t.getMessages().forEach((m) => {
       const ts = Math.floor(m.getDate().getTime() / 1000);
@@ -301,9 +302,16 @@ function doPost(e) {
     if (/^spam|^signaler_spam$|^promo|^corbeille/.test(String(b.action || ''))) return json_(spam_(b));
     if (b.hook === 'clarimail-fichier' || b.action === 'fichier') return json_(recupererFichier_(txt(b.document_id, 60)));
     const action = txt(b.action, 20);
+    if (action === 'transfert_debut') return json_(transfertDebut_(b));
+    if (action === 'transfert_morceau') return json_(transfertMorceau_(b));
+    if (action === 'transfert_fin') return json_(transfertFin_(b));
+    if (action === 'transfert_annuler') return json_(transfertAnnuler_(b));
     if (action === 'envoyer') {
       if (!b.provider_message_id || !txt(b.texte, 20000).trim()) throw new Error('Réponse vide ou mail introuvable.');
-      GmailApp.getMessageById(txt(b.provider_message_id, 200)).reply(txt(b.texte, 20000), { attachments: piecesJointes_(b) });
+      const bt = blocTransferts_(b); const corps = txt(b.texte, 20000);
+      const optsR = { attachments: piecesJointes_(b) };
+      if (bt) optsR.htmlBody = `<div>${bt.esc(corps).replace(/\n/g, '<br>')}</div>${bt.html}`;
+      GmailApp.getMessageById(txt(b.provider_message_id, 200)).reply(bt ? corps + bt.texte : corps, optsR);
       return json_({ ok: true, envoye: true });
     }
     if (action === 'chercher') {
@@ -338,7 +346,8 @@ function doPost(e) {
       const esc = (t) => String(t || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
       const note = txt(b.texte, 10000).trim();
       const entete = `---------- Message transféré ---------<br>De : ${esc(m.getFrom())}<br>Date : ${esc(Utilities.formatDate(m.getDate(), 'Europe/Paris', 'dd/MM/yyyy HH:mm'))}<br>Objet : ${esc(m.getSubject())}<br>À : ${esc(m.getTo())}<br><br>`;
-      const html = `${note ? `<div>${esc(note).replace(/\n/g, '<br>')}</div><br>` : ''}${entete}${m.getBody()}`;
+      const btF = blocTransferts_(b);
+      const html = `${note ? `<div>${esc(note).replace(/\n/g, '<br>')}</div>` : ''}${btF ? btF.html : ''}<br>${entete}${m.getBody()}`;
       const opts = { htmlBody: html, attachments: m.getAttachments({ includeInlineImages: false }).concat(piecesJointes_(b)) };
       if (cc.length) opts.cc = cc.join(',');
       m.forward(a.join(','), opts);
@@ -354,7 +363,9 @@ function doPost(e) {
       if (!txt(b.objet, 300).trim() || !txt(b.texte, 20000).trim()) throw new Error('Objet ou message vide.');
       const opts = cc.length ? { cc: cc.join(',') } : {};
       const pj = piecesJointes_(b); if (pj.length) opts.attachments = pj;
-      GmailApp.sendEmail(a.join(','), txt(b.objet, 300).trim(), txt(b.texte, 20000), opts);
+      const btN = blocTransferts_(b); const corpsN = txt(b.texte, 20000);
+      if (btN) opts.htmlBody = `<div>${btN.esc(corpsN).replace(/\n/g, '<br>')}</div>${btN.html}`;
+      GmailApp.sendEmail(a.join(','), txt(b.objet, 300).trim(), btN ? corpsN + btN.texte : corpsN, opts);
       return json_({ ok: true, envoye: true });
     }
     // Clarté : vues de lecture, engagements et brouillons en un seul appel (rien n'est enregistré)
@@ -548,6 +559,94 @@ function piecesJointes_(b) {
     if (total > 20 * 1024 * 1024) throw new Error('Pièces jointes trop lourdes : 20 Mo au total maximum.');
     return Utilities.newBlob(bytes, String(p.type || 'application/octet-stream').slice(0, 100), String(p.nom || 'fichier').replace(/[\\/:*?"<>|]/g, '_').slice(0, 120));
   });
+}
+const txt = (v, max) => String(v == null ? '' : v).slice(0, max);
+/* ---------------------------------------------------------------------
+   TRANSFERTS : gros fichiers déposés dans votre Google Drive, lien valable 7 jours
+   --------------------------------------------------------------------- */
+const TRANSFERT_DOSSIER = 'Clarimail Transferts';
+const TRANSFERT_JOURS = 7;
+function dossierTransferts_() {
+  const p = props_(); const id = p.getProperty('TRANSFERT_DOSSIER_ID');
+  if (id) { try { const f = DriveApp.getFolderById(id); if (!f.isTrashed()) return f; } catch (e) { /* recréé ci-dessous */ } }
+  const it = DriveApp.getFoldersByName(TRANSFERT_DOSSIER);
+  const f = it.hasNext() ? it.next() : DriveApp.createFolder(TRANSFERT_DOSSIER);
+  p.setProperty('TRANSFERT_DOSSIER_ID', f.getId());
+  return f;
+}
+function transfertDebut_(b) {
+  const taille = Number(b.taille) || 0;
+  if (!(taille > 0)) throw new Error('Fichier vide.');
+  const nom = txt(b.nom, 200).replace(/[\\/:*?"<>|]/g, '_') || 'fichier';
+  const type = txt(b.type, 120) || 'application/octet-stream';
+  const expire = new Date(Date.now() + TRANSFERT_JOURS * 864e5);
+  const meta = { name: nom, mimeType: type, parents: [dossierTransferts_().getId()], description: `Clarimail transfert — expire le ${Utilities.formatDate(expire, 'Europe/Paris', 'dd/MM/yyyy')}` };
+  const headers = { Authorization: `Bearer ${ScriptApp.getOAuthToken()}`, 'X-Upload-Content-Type': type, 'X-Upload-Content-Length': String(taille) };
+  const origine = /^https:\/\/[\w.-]+$/.test(String(b.origine || '')) ? String(b.origine) : '';
+  const ouvrir = (h) => UrlFetchApp.fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true&fields=id', { method: 'post', contentType: 'application/json; charset=UTF-8', headers: h, payload: JSON.stringify(meta), muteHttpExceptions: true });
+  let r = null; let direct = false;
+  if (origine) { try { r = ouvrir(Object.assign({ Origin: origine }, headers)); direct = r.getResponseCode() === 200; } catch (e) { r = null; } }
+  if (!r || r.getResponseCode() !== 200) { r = ouvrir(headers); direct = false; }
+  if (r.getResponseCode() !== 200) throw new Error(`Drive a refusé le transfert (${r.getResponseCode()}) : ${r.getContentText().slice(0, 200)}`);
+  const h = r.getAllHeaders(); const session = h.Location || h.location;
+  if (!session) throw new Error('Drive n’a pas ouvert de session de transfert.');
+  return { ok: true, session, direct, expire: expire.toISOString() };
+}
+function transfertMorceau_(b) {
+  const session = txt(b.session, 2000);
+  if (session.indexOf('https://www.googleapis.com/upload/drive/') !== 0) throw new Error('Session de transfert invalide.');
+  const total = Number(b.total) || 0; const debut = Number(b.debut) || 0;
+  const bytes = b.data ? Utilities.base64Decode(String(b.data)) : [];
+  const opts = { method: 'put', muteHttpExceptions: true, headers: {} };
+  if (bytes.length) { opts.payload = bytes; opts.contentType = 'application/octet-stream'; opts.headers['Content-Range'] = `bytes ${debut}-${debut + bytes.length - 1}/${total}`; }
+  else opts.headers['Content-Range'] = `bytes */${total}`;
+  const r = UrlFetchApp.fetch(session, opts);
+  const code = r.getResponseCode();
+  if (code === 200 || code === 201) return { ok: true, fini: true, id: JSON.parse(r.getContentText() || '{}').id };
+  if (code === 308) { const range = r.getAllHeaders().Range || r.getAllHeaders().range || ''; const m = String(range).match(/-(\d+)$/); return { ok: true, suite: m ? Number(m[1]) + 1 : 0 }; }
+  if (code === 404 || code === 410) throw new Error('Session de transfert expirée : recommencez l’envoi du fichier.');
+  throw new Error(`Drive a répondu ${code} pendant le transfert.`);
+}
+function transfertFin_(b) {
+  const f = DriveApp.getFileById(txt(b.id, 200));
+  const dossier = dossierTransferts_().getId();
+  let dedans = false; const ps = f.getParents(); while (ps.hasNext()) if (ps.next().getId() === dossier) dedans = true;
+  if (!dedans) throw new Error('Ce fichier n’est pas un transfert Clarimail.');
+  f.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+  const expire = new Date(f.getDateCreated().getTime() + TRANSFERT_JOURS * 864e5);
+  return { ok: true, nom: f.getName(), taille: f.getSize(), lien: `https://drive.google.com/file/d/${f.getId()}/view?usp=sharing`, telechargement: `https://drive.google.com/uc?export=download&id=${f.getId()}`, expire: expire.toISOString() };
+}
+function transfertAnnuler_(b) {
+  const id = txt(b.id, 200); const session = txt(b.session, 2000);
+  if (session.indexOf('https://www.googleapis.com/upload/drive/') === 0) { try { UrlFetchApp.fetch(session, { method: 'delete', muteHttpExceptions: true }); } catch (e) { /* déjà fermée */ } }
+  if (id) { try { const f = DriveApp.getFileById(id); const ps = f.getParents(); while (ps.hasNext()) if (ps.next().getId() === dossierTransferts_().getId()) { f.setTrashed(true); break; } } catch (e) { /* introuvable */ } }
+  return { ok: true };
+}
+// Efface les transferts de plus de 7 jours (au plus une fois toutes les 6 heures)
+function nettoyerTransferts_() {
+  const c = CacheService.getScriptCache();
+  if (c.get('transferts-nettoyes')) return;
+  c.put('transferts-nettoyes', '1', 21600);
+  const id = props_().getProperty('TRANSFERT_DOSSIER_ID'); if (!id) return;
+  const limite = Date.now() - TRANSFERT_JOURS * 864e5; let n = 0;
+  const it = DriveApp.getFolderById(id).getFiles();
+  while (it.hasNext()) { const f = it.next(); if (f.getDateCreated().getTime() < limite) { f.setTrashed(true); n += 1; } }
+  if (n) Logger.log(`Transferts expirés supprimés : ${n}`);
+}
+// Bloc « fichiers envoyés par lien » ajouté au mail (texte + carte HTML)
+function blocTransferts_(b) {
+  const l = (Array.isArray(b.transferts) ? b.transferts : []).filter((t) => t && /^https:\/\/drive\.google\.com\//.test(String(t.lien || ''))).slice(0, 20);
+  if (!l.length) return null;
+  const esc = (t) => String(t || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const taille = (o) => { const n = Number(o) || 0; return n >= 1e9 ? `${(n / 1e9).toFixed(1).replace('.', ',')} Go` : n >= 1e6 ? `${Math.round(n / 1e6)} Mo` : `${Math.max(1, Math.round(n / 1e3))} Ko`; };
+  const exp = Utilities.formatDate(new Date(l.map((t) => t.expire).filter(Boolean).sort()[0] || Date.now() + TRANSFERT_JOURS * 864e5), 'Europe/Paris', 'dd/MM/yyyy');
+  const texte = `\n\n📦 Fichiers à télécharger (disponibles jusqu'au ${exp}) :\n${l.map((t) => `• ${txt(t.nom, 200)} (${taille(t.taille)}) : ${t.lien}`).join('\n')}`;
+  const html = `<div style="margin-top:18px;border:1px solid #dbe3f0;border-radius:12px;padding:14px 16px;font-family:Arial,sans-serif;max-width:520px">`
+    + `<div style="font-size:15px;font-weight:bold;color:#0b1433">📦 ${l.length} fichier${l.length > 1 ? 's' : ''} à télécharger</div>`
+    + `<div style="font-size:12px;color:#6b7280;margin:2px 0 10px">Disponible${l.length > 1 ? 's' : ''} jusqu'au ${exp} · envoyé${l.length > 1 ? 's' : ''} avec Clarimail</div>`
+    + l.map((t) => `<div style="padding:8px 0;border-top:1px solid #eef1f6"><span style="font-size:14px;color:#111827">${esc(txt(t.nom, 200))}</span> <span style="font-size:12px;color:#6b7280">${taille(t.taille)}</span><br><a href="${esc(t.lien)}" style="display:inline-block;margin-top:6px;background:#2563eb;color:#ffffff;text-decoration:none;font-weight:bold;font-size:13px;padding:7px 14px;border-radius:8px">Télécharger</a></div>`).join('')
+    + `</div>`;
+  return { texte, html, esc };
 }
 function json_(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
 function supaHeaders_() { const k = secret_('SUPABASE_SECRET'); return k.indexOf('sb_') === 0 ? { apikey: k } : { apikey: k, Authorization: `Bearer ${k}` }; }

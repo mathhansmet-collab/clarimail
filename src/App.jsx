@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Mail, Users, FileText, Sparkles, RefreshCw, Search, X, ChevronLeft, Paperclip, Eye, Send,
   PanelRightClose, PanelRightOpen, Menu, Receipt, FileSignature, FileSpreadsheet, LayoutGrid, List,
-  MessageSquare, CheckCircle2, Check, Plus, ArrowUpRight, Inbox, Image as ImageIcon, History, Loader2,
+  MessageSquare, CheckCircle2, Check, Package, RotateCw, Plus, ArrowUpRight, Inbox, Image as ImageIcon, History, Loader2,
   Settings, LogOut, AlertTriangle, Database, ExternalLink,
   ListChecks, Circle, Download, ArrowUpDown, ChevronDown, Trash2, MoreHorizontal, Reply, Copy, Moon, Sun, Monitor, LayoutList, Rows3, SquarePen, ShieldAlert, ShieldCheck, Forward, Phone, Globe, MapPin, Link2, Glasses, Archive, ArchiveRestore, Wallet, Newspaper, Tag, BellOff, Undo2, Folder, FolderOpen, ChevronRight, LogIn,
 } from 'lucide-react';
@@ -1862,21 +1862,190 @@ const MAX_PJ = 20 * 1024 * 1024;
 const tailleLisible = (n) => (n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} Ko` : `${(n / 1024 / 1024).toFixed(1).replace('.', ',')} Mo`);
 const lireBase64 = (f) => new Promise((ok, ko) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1] || ''); r.onerror = () => ko(new Error(`lecture impossible de ${f.name}`)); r.readAsDataURL(f); });
 const preparerPieces = async (files) => Promise.all(files.map(async (f) => ({ nom: f.name, type: f.type || 'application/octet-stream', data: await lireBase64(f) })));
-function AttachPicker({ files, setFiles, onError, disabled }) {
+
+/* ---------- Transferts de gros fichiers (Google Drive, lien valable 7 jours) ---------- */
+let TRANSFER_CALL = null; // fixé par App : appel du service Clarimail, ou null en démo
+const TR_DIRECT = 8 * 1024 * 1024; // morceaux envoyés directement à Drive (multiple de 256 Ko)
+const TR_RELAIS = 4 * 1024 * 1024; // morceaux relayés par le service si le navigateur ne peut pas joindre Drive
+const TR_PHOTOS_KEY = 'clarimail-transfert-alleger';
+const trSleep = (ms) => new Promise((res) => setTimeout(res, ms));
+const trOnline = () => (navigator.onLine === false ? new Promise((res) => window.addEventListener('online', res, { once: true })) : Promise.resolve());
+const trB64 = (blob) => new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(',')[1] || ''); fr.onerror = () => rej(fr.error); fr.readAsDataURL(blob); });
+function trPut(url, blob, range, onProg, signal) {
+  return new Promise((res, rej) => {
+    const x = new XMLHttpRequest();
+    x.open('PUT', url);
+    x.setRequestHeader('Content-Range', range);
+    x.upload.onprogress = (e) => onProg(e.loaded);
+    x.onload = () => res({ status: x.status, range: x.getResponseHeader('Range'), body: x.responseText });
+    x.onerror = () => rej(new Error('réseau'));
+    x.ontimeout = () => rej(new Error('délai dépassé'));
+    if (signal) signal.addEventListener('abort', () => { x.abort(); rej(new DOMException('annulé', 'AbortError')); }, { once: true });
+    x.send(blob);
+  });
+}
+// Photo allégée (2 560 px max, JPEG 85 %) si c'est vraiment plus léger ; sinon le fichier d'origine
+async function trAlleger(file) {
+  if (!/^image\/(jpeg|png|webp|heic|heif)$/i.test(file.type) || file.size < 1.5e6 || typeof createImageBitmap !== 'function') return file;
+  try {
+    const img = await createImageBitmap(file);
+    const k = Math.min(1, 2560 / Math.max(img.width, img.height));
+    const cv = document.createElement('canvas'); cv.width = Math.round(img.width * k); cv.height = Math.round(img.height * k);
+    cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+    const blob = await new Promise((res) => cv.toBlob(res, 'image/jpeg', 0.85));
+    if (!blob || blob.size >= file.size * 0.9) return file;
+    return new File([blob], file.name.replace(/\.(png|webp|heic|heif)$/i, '.jpg'), { type: 'image/jpeg' });
+  } catch (e) { return file; }
+}
+// Envoi reprenable : direct vers Drive quand le navigateur le peut, sinon relayé par le service ; reprend après une coupure réseau
+async function trEnvoyer(file, call, onProg, signal, onSession) {
+  const total = file.size;
+  const d = await call({ action: 'transfert_debut', nom: file.name, type: file.type || 'application/octet-stream', taille: total, origine: location.origin });
+  onSession(d.session);
+  let direct = Boolean(d.direct); let off = 0; let tries = 0; let id = null; let firstTry = true;
+  while (!id) {
+    if (signal.aborted) throw new DOMException('annulé', 'AbortError');
+    try {
+      if (direct) {
+        const end = Math.min(off + TR_DIRECT, total);
+        const rr = await trPut(d.session, file.slice(off, end), `bytes ${off}-${end - 1}/${total}`, (n) => onProg(off + n), signal);
+        if (rr.status === 200 || rr.status === 201) id = JSON.parse(rr.body || '{}').id;
+        else if (rr.status === 308) { const m = /-(\d+)$/.exec(rr.range || ''); off = m ? Number(m[1]) + 1 : end; }
+        else if (rr.status === 404 || rr.status === 410) throw Object.assign(new Error('session expirée : recommencez l’envoi'), { fatal: true });
+        else throw new Error(`Drive a répondu ${rr.status}`);
+      } else {
+        const end = Math.min(off + TR_RELAIS, total);
+        const j = await call({ action: 'transfert_morceau', session: d.session, total, debut: off, data: await trB64(file.slice(off, end)) });
+        if (j.fini) id = j.id; else off = j.suite || end;
+      }
+      onProg(off); tries = 0; firstTry = false;
+    } catch (e) {
+      if (e.name === 'AbortError' || e.fatal) throw e;
+      if (direct && firstTry) { direct = false; firstTry = false; continue; } // accès direct refusé : on passe par le service
+      tries += 1;
+      if (tries > 8) throw new Error('connexion perdue trop longtemps : touchez « Réessayer »');
+      await trOnline(); await trSleep(Math.min(30000, 1000 * 2 ** (tries - 1)));
+      try { const j = await call({ action: 'transfert_morceau', session: d.session, total }); if (j.fini) id = j.id; else off = j.suite || 0; onProg(off); } catch (x) { /* nouvelle tentative au tour suivant */ }
+    }
+  }
+  return call({ action: 'transfert_fin', id });
+}
+const trTaille = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(1).replace('.', ',')} Go` : n >= 1e6 ? `${(n / 1e6).toFixed(n >= 1e8 ? 0 : 1).replace('.', ',')} Mo` : `${Math.max(1, Math.round(n / 1e3))} Ko`);
+const trDuree = (sec) => (sec < 60 ? `${Math.max(1, Math.round(sec))} s` : sec < 3600 ? `${Math.round(sec / 60)} min` : `${Math.floor(sec / 3600)} h ${Math.round((sec % 3600) / 60)} min`);
+const trBloc = (links) => {
+  if (!links || !links.length) return '';
+  const exp = fmtDate(links.map((t) => t.expire).filter(Boolean).sort()[0] || new Date(Date.now() + 7 * 864e5).toISOString(), { day: 'numeric', month: 'long' });
+  return `\n\n📦 Fichiers à télécharger (disponibles jusqu'au ${exp}) :\n${links.map((t) => `• ${t.nom} (${trTaille(t.taille)}) : ${t.lien}`).join('\n')}`;
+};
+
+function useTransfers() {
+  const [items, setItems] = useState([]);
+  const ctl = useRef({});
+  const [alleger, setAllegerState] = useState(() => { try { return localStorage.getItem(TR_PHOTOS_KEY) !== '0'; } catch (e) { return true; } });
+  const setAlleger = (v) => { setAllegerState(v); try { localStorage.setItem(TR_PHOTOS_KEY, v ? '1' : '0'); } catch (e) { /* stockage indisponible */ } };
+  const patch = (id, p) => setItems((l) => l.map((x) => (x.id === id ? { ...x, ...p } : x)));
+  const run = async (it) => {
+    const ac = new AbortController(); ctl.current[it.id] = { ac, session: null };
+    patch(it.id, { statut: 'envoi', err: '', fait: 0, debut: Date.now() });
+    try {
+      const file = it.alleger ? await trAlleger(it.file) : it.file;
+      if (file !== it.file) patch(it.id, { nom: file.name, taille: file.size });
+      let res;
+      if (!TRANSFER_CALL) { // démo : envoi simulé
+        for (let k = 1; k <= 20; k += 1) { if (ac.signal.aborted) throw new DOMException('annulé', 'AbortError'); await trSleep(90); patch(it.id, { fait: Math.round((file.size * k) / 20) }); }
+        res = { nom: file.name, taille: file.size, lien: `https://drive.google.com/file/d/demo-${it.id}/view`, expire: new Date(Date.now() + 7 * 864e5).toISOString() };
+      } else {
+        let last = 0;
+        res = await trEnvoyer(file, TRANSFER_CALL, (n) => { const now = Date.now(); if (now - last > 200 || n >= file.size) { last = now; patch(it.id, { fait: n }); } }, ac.signal, (sess) => { ctl.current[it.id].session = sess; });
+      }
+      patch(it.id, { statut: 'pret', fait: res.taille || file.size, taille: res.taille || file.size, lien: res.lien, expire: res.expire, driveId: (String(res.lien).match(/\/d\/([^/]+)/) || [])[1] });
+    } catch (e) {
+      if (e.name === 'AbortError') return;
+      patch(it.id, { statut: 'erreur', err: (e && e.message) || String(e) });
+    }
+  };
+  const add = (files) => {
+    const now = Date.now();
+    const nouveaux = [...files].map((f, i) => ({ id: `t${now}-${i}`, file: f, nom: f.name, taille: f.size, statut: 'attente', fait: 0, alleger }));
+    setItems((l) => [...l, ...nouveaux]);
+    const queue = [...nouveaux]; // deux fichiers à la fois
+    const worker = async () => { while (queue.length) { await run(queue.shift()); } };
+    worker(); if (queue.length) worker();
+  };
+  const remove = (id) => {
+    const c = ctl.current[id]; const it = items.find((x) => x.id === id);
+    if (c) c.ac.abort();
+    if (TRANSFER_CALL && ((c && c.session) || (it && it.driveId))) TRANSFER_CALL({ action: 'transfert_annuler', session: (c && c.session) || '', id: (it && it.driveId) || '' }).catch(() => {});
+    setItems((l) => l.filter((x) => x.id !== id));
+  };
+  const retry = (id) => { const it = items.find((x) => x.id === id); if (it) run(it); };
+  useEffect(() => () => Object.values(ctl.current).forEach((c) => c.ac.abort()), []);
+  const links = items.filter((x) => x.statut === 'pret').map((x) => ({ nom: x.nom, taille: x.taille, lien: x.lien, expire: x.expire }));
+  const busy = items.some((x) => x.statut === 'envoi' || x.statut === 'attente');
+  const failed = items.some((x) => x.statut === 'erreur');
+  const total = items.reduce((t, x) => t + x.taille, 0); const fait = items.reduce((t, x) => t + Math.min(x.fait, x.taille), 0);
+  return { items, add, remove, retry, links, busy, failed, pct: total ? Math.round((fait / total) * 100) : 0, alleger, setAlleger };
+}
+
+function TransferList({ tr }) {
+  if (!tr.items.length) return null;
+  return (
+    <div className="mt-2 space-y-1.5" aria-live="polite">
+      {tr.items.map((x) => {
+        const pct = x.taille ? Math.min(100, Math.round((x.fait / x.taille) * 100)) : 0;
+        const sec = (Date.now() - (x.debut || Date.now())) / 1000;
+        const vitesse = sec > 1 ? x.fait / sec : 0;
+        const reste = vitesse ? (x.taille - x.fait) / vitesse : 0;
+        return (
+          <div key={x.id} className={`rounded-lg border px-2.5 py-2 ${x.statut === 'erreur' ? 'border-red-200 bg-red-50' : x.statut === 'pret' ? 'border-emerald-200 bg-emerald-50' : 'border-zinc-200 bg-white'}`}>
+            <div className="flex items-center gap-2 text-xs">
+              <Package className={`h-4 w-4 shrink-0 ${x.statut === 'pret' ? 'text-emerald-600' : x.statut === 'erreur' ? 'text-red-600' : 'text-blue-600'}`} />
+              <span className="min-w-0 flex-1 truncate font-medium text-zinc-800" title={x.nom}>{x.nom}</span>
+              <span className="shrink-0 tabular-nums text-zinc-500">{trTaille(x.taille)}</span>
+              {x.statut === 'erreur' && <button type="button" onClick={() => tr.retry(x.id)} className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 font-semibold text-red-700 hover:bg-red-100"><RotateCw className="h-3.5 w-3.5" />Réessayer</button>}
+              <button type="button" onClick={() => tr.remove(x.id)} aria-label={`Retirer ${x.nom}`} className="shrink-0 rounded p-0.5 text-zinc-500 hover:bg-zinc-200 hover:text-zinc-900"><X className="h-3.5 w-3.5" /></button>
+            </div>
+            {x.statut !== 'pret' && x.statut !== 'erreur' && (
+              <>
+                <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-zinc-200" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct} aria-label={`Envoi de ${x.nom}`}>
+                  <div className="h-full rounded-full bg-blue-600 transition-[width] duration-200" style={{ width: `${pct}%` }} />
+                </div>
+                <div className="mt-1 flex justify-between text-[11px] tabular-nums text-zinc-500">
+                  <span>{x.statut === 'attente' ? 'En attente…' : `${pct} %${vitesse ? ` · ${trTaille(vitesse)}/s` : ''}`}</span>
+                  {reste > 0 && pct < 100 && <span>encore {trDuree(reste)}</span>}
+                </div>
+              </>
+            )}
+            {x.statut === 'pret' && <div className="mt-0.5 text-[11px] text-emerald-700">✓ Prêt · le lien sera ajouté au mail · valable jusqu’au {fmtDate(x.expire, { day: 'numeric', month: 'long' })}</div>}
+            {x.statut === 'erreur' && <div className="mt-0.5 text-[11px] text-red-700">Échec : {x.err}</div>}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function AttachPicker({ files, setFiles, onError, disabled, tr }) {
   const ref = useRef(null);
+  const bigRef = useRef(null);
   const total = files.reduce((t, f) => t + f.size, 0);
   const add = (list) => {
-    const next = [...files];
+    const next = [...files]; const gros = [];
     for (const f of list) {
       if (next.length >= 10) { onError('10 pièces jointes au maximum.'); break; }
-      if (next.reduce((t, x) => t + x.size, 0) + f.size > MAX_PJ) { onError(`« ${f.name} » dépasse la limite de 20 Mo au total (limite de Gmail).`); continue; }
+      if (next.reduce((t, x) => t + x.size, 0) + f.size > MAX_PJ) { if (tr) gros.push(f); else onError(`« ${f.name} » dépasse la limite de 20 Mo au total (limite de Gmail).`); continue; }
       if (!next.some((x) => x.name === f.name && x.size === f.size)) next.push(f);
     }
     setFiles(next);
+    if (gros.length) tr.add(gros); // trop lourd pour Gmail : envoyé par lien
   };
+  const [over, setOver] = useState(false);
   return (
+    <div onDragOver={(e) => { if (!disabled) { e.preventDefault(); setOver(true); } }} onDragLeave={() => setOver(false)} onDrop={(e) => { e.preventDefault(); setOver(false); if (!disabled && e.dataTransfer.files.length) add([...e.dataTransfer.files]); }}
+      className={`rounded-lg ${over ? 'bg-blue-50 ring-2 ring-blue-400' : ''}`}>
     <div className="flex flex-wrap items-center gap-1.5">
       <input ref={ref} type="file" multiple className="hidden" onChange={(e) => { add([...e.target.files]); e.target.value = ''; }} />
+      {tr && <input ref={bigRef} type="file" multiple className="hidden" onChange={(e) => { tr.add([...e.target.files]); e.target.value = ''; }} />}
       <button type="button" disabled={disabled} onClick={() => ref.current && ref.current.click()} className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-sm font-medium text-zinc-700 ring-1 ring-zinc-200 hover:bg-zinc-100 disabled:opacity-50"><Paperclip className="h-4 w-4" />Joindre un fichier</button>
       {files.map((f, i) => (
         <span key={`${f.name}-${f.size}`} className="inline-flex max-w-full items-center gap-1 rounded-md bg-zinc-100 py-1 pl-2 pr-1 text-xs font-medium text-zinc-700">
@@ -1884,7 +2053,16 @@ function AttachPicker({ files, setFiles, onError, disabled }) {
           <button type="button" onClick={() => setFiles(files.filter((_, j) => j !== i))} aria-label={`Retirer ${f.name}`} className="rounded p-0.5 text-zinc-500 hover:bg-zinc-200 hover:text-zinc-900"><X className="h-3 w-3" /></button>
         </span>
       ))}
+      {tr && <button type="button" disabled={disabled} onClick={() => bigRef.current && bigRef.current.click()} title="Fichiers de toute taille, envoyés par un lien de téléchargement valable 7 jours" className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-sm font-medium text-blue-700 ring-1 ring-blue-200 hover:bg-blue-50 disabled:opacity-50"><Package className="h-4 w-4" />Gros fichier</button>}
       {files.length > 1 && <span className="text-xs text-zinc-500">{tailleLisible(total)} au total</span>}
+    </div>
+    {tr && <TransferList tr={tr} />}
+    {tr && tr.items.length > 0 && (
+      <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-500">
+        <span>📦 Stocké dans votre Google Drive · lien valable 7 jours, puis effacé</span>
+        <label className="inline-flex items-center gap-1.5"><input type="checkbox" checked={tr.alleger} onChange={(e) => tr.setAlleger(e.target.checked)} className="h-3.5 w-3.5 accent-blue-600" />Alléger les photos</label>
+      </div>
+    )}
     </div>
   );
 }
@@ -1898,6 +2076,7 @@ function ReplyComposer({ c, m, api, onClose, onNotify, initial }) {
   const [err, setErr] = useState('');
   const [n8n, setN8n] = useState('');
   const [files, setFiles] = useState([]);
+  const tr = useTransfers();
   const asked = useRef(false);
   const subject = reSubject(m.subject);
   const ask = async (cons) => {
@@ -1910,8 +2089,10 @@ function ReplyComposer({ c, m, api, onClose, onNotify, initial }) {
   useEffect(() => { if (!asked.current && !api.needsN8n && !initial) { asked.current = true; ask(''); } }, [api.needsN8n]); // eslint-disable-line react-hooks/exhaustive-deps
   const send = async () => {
     if (!text.trim() || sending) return;
+    if (tr.busy) { setErr('Patientez : les gros fichiers sont encore en cours d’envoi.'); return; }
+    if (tr.failed) { setErr('Un gros fichier n’a pas pu être envoyé : réessayez-le ou retirez-le.'); return; }
     setSending(true); setErr('');
-    try { await api.send(c, m, text.trim(), files.length ? await preparerPieces(files) : []); onClose(); }
+    try { await api.send(c, m, text.trim(), files.length ? await preparerPieces(files) : [], tr.links); onClose(); }
     catch (e) { setErr(`Envoi impossible : ${(e && e.message) || e}`); }
     finally { setSending(false); }
   };
@@ -1951,12 +2132,12 @@ function ReplyComposer({ c, m, api, onClose, onNotify, initial }) {
           {busy && <div className="absolute inset-0 grid place-items-center rounded-lg bg-white bg-opacity-80 text-sm text-zinc-600"><span className="inline-flex items-center gap-2"><Sparkles className="h-4 w-4 animate-pulse text-blue-500" />L’IA rédige une proposition…</span></div>}
         </div>
         {!api.live && text && <p className="mt-1 text-xs text-zinc-500">Mode démo : proposition préparée sans IA. Une fois connecté, c’est l’IA qui la rédige à partir de la discussion.</p>}
-        {api.canAttach && <div className="mt-2"><AttachPicker files={files} setFiles={setFiles} onError={setErr} disabled={sending} /></div>}
+        {api.canAttach && <div className="mt-2"><AttachPicker files={files} setFiles={setFiles} onError={setErr} disabled={sending} tr={tr} /></div>}
         {err && <p className="mt-2 flex gap-2 rounded-lg bg-red-50 p-2.5 text-sm text-red-700"><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />{err}</p>}
 
         <div className="mt-2 flex flex-wrap items-center gap-2">
           {api.canSend(c, m) && (
-            <button onClick={send} disabled={!text.trim() || sending || busy} className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-zinc-900 px-3.5 text-sm font-medium text-white hover:bg-zinc-800 disabled:opacity-50">
+            <button onClick={send} disabled={!text.trim() || sending || busy || tr.busy} title={tr.busy ? `Envoi des gros fichiers : ${tr.pct} %` : undefined} className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-zinc-900 px-3.5 text-sm font-medium text-white hover:bg-zinc-800 disabled:opacity-50">
               {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}Envoyer
             </button>
           )}
@@ -1982,6 +2163,7 @@ function NewMailModal({ api, initial, onClose, onNotify }) {
   const [sending, setSending] = useState(false);
   const [err, setErr] = useState('');
   const [files, setFiles] = useState([]);
+  const tr = useTransfers();
   const set = (k) => (e) => setF((x) => ({ ...x, [k]: e.target.value }));
   const known = useMemo(() => CONTACTS.filter((c) => c.email && !c.email.includes('noreply') && !c.email.includes('no-reply')).sort((x, y) => x.name.localeCompare(y.name, 'fr')), []);
   const contact = splitAddr(f.a).length === 1 ? CONTACTS.find((c) => c.email.toLowerCase() === splitAddr(f.a)[0].toLowerCase()) : null;
@@ -2007,8 +2189,10 @@ function NewMailModal({ api, initial, onClose, onNotify }) {
   };
   const send = async () => {
     const pb = check(); if (pb) { setErr(pb); return; }
+    if (tr.busy) { setErr('Patientez : les gros fichiers sont encore en cours d’envoi.'); return; }
+    if (tr.failed) { setErr('Un gros fichier n’a pas pu être envoyé : réessayez-le ou retirez-le.'); return; }
     setSending(true); setErr('');
-    try { await api.send({ a: splitAddr(f.a).join(', '), cc: splitAddr(f.cc).join(', '), objet: f.objet.trim(), texte: f.texte.trim(), pieces: files.length ? await preparerPieces(files) : [] }, contact); onClose(); }
+    try { await api.send({ a: splitAddr(f.a).join(', '), cc: splitAddr(f.cc).join(', '), objet: f.objet.trim(), texte: f.texte.trim(), pieces: files.length ? await preparerPieces(files) : [], transferts: tr.links }, contact); onClose(); }
     catch (e) { setErr(`Envoi impossible : ${(e && e.message) || e}`); }
     finally { setSending(false); }
   };
@@ -2055,12 +2239,12 @@ function NewMailModal({ api, initial, onClose, onNotify }) {
               {busy && <div className="absolute inset-0 grid place-items-center rounded-lg bg-white bg-opacity-80 text-sm text-zinc-600"><span className="inline-flex items-center gap-2"><Sparkles className="h-4 w-4 animate-pulse text-blue-500" />L’IA rédige…</span></div>}
             </div>
             {!api.live && f.texte && <p className="mt-1 text-xs text-zinc-500">Mode démo : texte préparé sans IA et envoi simulé.</p>}
-            {api.canAttach && <div className="mt-2"><AttachPicker files={files} setFiles={setFiles} onError={setErr} disabled={sending} /></div>}
+            {api.canAttach && <div className="mt-2"><AttachPicker files={files} setFiles={setFiles} onError={setErr} disabled={sending} tr={tr} /></div>}
             {err && <p className="mt-2 flex gap-2 rounded-lg bg-red-50 p-2.5 text-sm text-red-700"><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />{err}</p>}
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2 border-t border-zinc-200 px-4 py-3">
-          <button onClick={send} disabled={sending || busy} className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-zinc-900 px-4 text-sm font-medium text-white hover:bg-zinc-800 disabled:opacity-50">
+          <button onClick={send} disabled={sending || busy || tr.busy} title={tr.busy ? `Envoi des gros fichiers : ${tr.pct} %` : undefined} className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-zinc-900 px-4 text-sm font-medium text-white hover:bg-zinc-800 disabled:opacity-50">
             {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}Envoyer
           </button>
           <a href={gmailUrl} target="_blank" rel="noreferrer" className="inline-flex h-9 items-center gap-1.5 rounded-lg px-3 text-sm font-medium text-zinc-700 ring-1 ring-zinc-200 hover:bg-zinc-50"><ExternalLink className="h-4 w-4" />Ouvrir dans Gmail</a>
@@ -2317,6 +2501,7 @@ function ForwardModal({ c, m, api, onClose, onNotify }) {
   const [sending, setSending] = useState(false);
   const [err, setErr] = useState('');
   const [ajouts, setAjouts] = useState([]);
+  const tr = useTransfers();
   const set = (k) => (e) => setF((x) => ({ ...x, [k]: e.target.value }));
   const known = useMemo(() => CONTACTS.filter((x) => x.email && !/no-?reply/i.test(x.email)).sort((x, y) => x.name.localeCompare(y.name, 'fr')), []);
   const files = (m.attachments || []).map(docById).filter(Boolean);
@@ -2331,8 +2516,10 @@ function ForwardModal({ c, m, api, onClose, onNotify }) {
     if (!to.length) { setErr('Indiquez au moins un destinataire.'); return; }
     const bad = [...to, ...cc].filter((x) => !validAddr(x));
     if (bad.length) { setErr(`Adresse invalide : ${bad.join(', ')}`); return; }
+    if (tr.busy) { setErr('Patientez : les gros fichiers sont encore en cours d’envoi.'); return; }
+    if (tr.failed) { setErr('Un gros fichier n’a pas pu être envoyé : réessayez-le ou retirez-le.'); return; }
     setSending(true); setErr('');
-    try { await api.send(m, { a: to.join(', '), cc: cc.join(', '), texte: f.texte.trim(), pieces: ajouts.length ? await preparerPieces(ajouts) : [] }); onNotify(`Mail transféré à ${to.join(', ')}${api.live ? '' : ' (démo)'}`); onClose(); }
+    try { await api.send(m, { a: to.join(', '), cc: cc.join(', '), texte: f.texte.trim(), pieces: ajouts.length ? await preparerPieces(ajouts) : [], transferts: tr.links }); onNotify(`Mail transféré à ${to.join(', ')}${api.live ? '' : ' (démo)'}`); onClose(); }
     catch (e) { setErr(`Transfert impossible : ${(e && e.message) || e}`); }
     finally { setSending(false); }
   };
@@ -2360,7 +2547,7 @@ function ForwardModal({ c, m, api, onClose, onNotify }) {
           )}
           <div className="px-4 py-3">
             <textarea value={f.texte} onChange={set('texte')} rows={4} aria-label="Votre message (facultatif)" placeholder="Ajoutez un mot (facultatif) : ex. « Pour info, voici la facture de novembre. »" className="w-full resize-y rounded-lg border border-zinc-200 bg-white px-3 py-2 text-base leading-relaxed outline-none focus:border-zinc-400 focus:ring-2 focus:ring-zinc-200 sm:text-sm" />
-            <div className="mt-2"><AttachPicker files={ajouts} setFiles={setAjouts} onError={setErr} disabled={sending} /></div>
+            <div className="mt-2"><AttachPicker files={ajouts} setFiles={setAjouts} onError={setErr} disabled={sending} tr={tr} /></div>
             <div className="mt-3 rounded-lg border border-zinc-200 bg-zinc-50 p-3 text-sm">
               <div className="text-xs font-medium text-zinc-500">---------- Message transféré ----------</div>
               <div className="mt-1 text-xs text-zinc-500">De : {mine ? `${ME.name} <${myAddress(c)}>` : `${c.name} <${c.email}>`} · {fmtDate(m.date, { day: 'numeric', month: 'long', year: 'numeric' })} {fmtTime(m.date)}</div>
@@ -2373,7 +2560,7 @@ function ForwardModal({ c, m, api, onClose, onNotify }) {
           </div>
         </div>
         <div className="flex items-center gap-2 border-t border-zinc-200 px-4 py-3">
-          <button onClick={send} disabled={sending} className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-zinc-900 px-4 text-sm font-medium text-white hover:bg-zinc-800 disabled:opacity-50">{sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}Transférer</button>
+          <button onClick={send} disabled={sending || tr.busy} title={tr.busy ? `Envoi des gros fichiers : ${tr.pct} %` : undefined} className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-zinc-900 px-4 text-sm font-medium text-white hover:bg-zinc-800 disabled:opacity-50">{sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}Transférer</button>
           <button onClick={onClose} className="h-9 rounded-lg px-3 text-sm font-medium text-zinc-600 hover:bg-zinc-100">Annuler</button>
           <span className="ml-auto text-xs text-zinc-500">Envoyé depuis {api.from}</span>
         </div>
@@ -3671,8 +3858,8 @@ export default function Clarimail() {
       return j.texte || '';
     },
     send: async (f, c) => {
-      if (live) await callN8n({ action: 'nouveau', a: f.a, cc: f.cc, objet: f.objet, texte: f.texte, pieces: f.pieces || [] });
-      if (c) { c.messages = [...c.messages, { id: `tmp-${Date.now()}`, from: 'me', date: new Date().toISOString(), subject: f.objet, text: f.texte, pending: live }]; setVersion((v) => v + 1); }
+      if (live) await callN8n({ action: 'nouveau', a: f.a, cc: f.cc, objet: f.objet, texte: f.texte, pieces: f.pieces || [], transferts: f.transferts || [] });
+      if (c) { c.messages = [...c.messages, { id: `tmp-${Date.now()}`, from: 'me', date: new Date().toISOString(), subject: f.objet, text: f.texte + trBloc(f.transferts || []), pending: live }]; setVersion((v) => v + 1); }
       notify(live ? `Message envoyé à ${f.a} depuis Gmail` : `Message envoyé à ${f.a} (démo)`);
     },
   };
@@ -3795,7 +3982,7 @@ export default function Clarimail() {
   const forwardApi = {
     live,
     from: live ? (config.gmail || 'votre Gmail') : ME.gmail,
-    send: async (m, f) => { if (live) await callN8n({ action: 'transferer', provider_message_id: m.providerId, a: f.a, cc: f.cc, texte: f.texte, pieces: f.pieces || [] }); else await new Promise((r) => setTimeout(r, 400)); },
+    send: async (m, f) => { if (live) await callN8n({ action: 'transferer', provider_message_id: m.providerId, a: f.a, cc: f.cc, texte: f.texte, pieces: f.pieces || [], transferts: f.transferts || [] }); else await new Promise((r) => setTimeout(r, 400)); },
   };
   const archiveThreads = (list, on) => {
     if (!list.length) return;
@@ -3808,6 +3995,7 @@ export default function Clarimail() {
       getClient(config).auth.updateUser({ data: { clarimail: { ...meta, archives: { ...ARCHIVES } } } }).catch(() => {});
     }
   };
+  TRANSFER_CALL = live && isAppsScript(config && config.n8n) ? (payload) => callN8n(payload) : null;
   const replyApi = {
     archive: archiveThreads,
     clarify: async (c, m, raw) => {
@@ -3833,9 +4021,9 @@ export default function Clarimail() {
       return j.texte || '';
     },
     canAttach: !live || isAppsScript(config && config.n8n),
-    send: async (c, m, text, pieces = []) => {
-      if (live) await callN8n({ action: 'envoyer', provider_message_id: m.providerId, texte: text, pieces });
-      c.messages = [...c.messages, { id: `tmp-${Date.now()}`, from: 'me', date: new Date().toISOString(), subject: reSubject(m.subject), text, pending: live }];
+    send: async (c, m, text, pieces = [], transferts = []) => {
+      if (live) await callN8n({ action: 'envoyer', provider_message_id: m.providerId, texte: text, pieces, transferts });
+      c.messages = [...c.messages, { id: `tmp-${Date.now()}`, from: 'me', date: new Date().toISOString(), subject: reSubject(m.subject), text: text + trBloc(transferts), pending: live }];
       setVersion((v) => v + 1);
       notify(live ? `Réponse envoyée à ${c.name} depuis Gmail` : `Réponse envoyée à ${c.name} (démo)`);
     },
