@@ -63,7 +63,9 @@ function retraiter() {
    --------------------------------------------------------------------- */
 function synchroniser() {
   const lock = LockService.getScriptLock();
-  if (!lock.tryLock(500)) return 0;
+  // Le service de verrou de Google échoue parfois (« erreur sur le serveur ») : on saute simplement ce passage
+  let pris = false; try { pris = lock.tryLock(500); } catch (e) { Logger.log(`Verrou indisponible : ${e.message}`); }
+  if (!pris) return 0;
   let traites = 0;
   try {
     const p = props_();
@@ -104,7 +106,11 @@ function synchroniser() {
     p.setProperty('DERNIER_TS', String(dernier));
     p.setProperty('DERNIERS_IDS', JSON.stringify(ids.slice(-80)));
     p.setProperty('ESSAIS', JSON.stringify(essais));
-  } finally { lock.releaseLock(); }
+  } catch (e) {
+    // Pannes passagères de Google (Gmail, Drive, propriétés) : on réessaie au prochain passage sans marquer l'exécution en échec
+    if (/serveur|server|temporairement|temporarily|too many times|trop de fois|timed out|délai/i.test(String(e && e.message))) Logger.log(`Panne passagère de Google, reprise dans une minute : ${e.message}`);
+    else throw e;
+  } finally { try { lock.releaseLock(); } catch (e) { /* verrou déjà libéré */ } }
   return traites;
 }
 

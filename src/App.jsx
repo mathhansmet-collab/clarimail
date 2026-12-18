@@ -172,6 +172,46 @@ const DEMO_ACTIONS = [
   { id: 'todo9', date: '2026-10-31', text: 'Régler la TVA du 3e trimestre (1 284 €)', contactId: 'dupont', messageId: 'j2', done: true },
 ];
 
+/* Démo toujours à jour : toutes les dates (champs et textes) avancent d'un nombre entier de semaines
+   pour que « aujourd'hui » reste proche du 4 décembre 2026 de la démo (les jours de la semaine restent justes). */
+const DEMO_REF = new Date(2026, 11, 4);
+const DEMO_DECALAGE = (() => { const t = new Date(); t.setHours(0, 0, 0, 0); return Math.max(0, Math.round((t - DEMO_REF) / 864e5 / 7)) * 7; })();
+const MOIS_FR = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
+const MOIS_ABR = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.'];
+const demoJour = (d, m, y) => { const x = new Date(y == null ? (m >= 9 ? 2026 : 2027) : y, m, d); x.setDate(x.getDate() + DEMO_DECALAGE); return x; };
+function decalerTexte(t) {
+  if (!DEMO_DECALAGE || typeof t !== 'string') return t;
+  return t
+    .replace(/(\d{1,2})(er)? (janvier|février|mars|avril|mai|juin|juillet|août|septembre|octobre|novembre|décembre)( \d{4})?/g, (all, d, er, mo, y) => {
+      if (d === '31' && mo === 'décembre' && !y) return all; // clôture de l'exercice : date fixe
+      const x = demoJour(Number(d), MOIS_FR.indexOf(mo), y ? Number(y) : null);
+      return `${x.getDate() === 1 ? '1er' : x.getDate()} ${MOIS_FR[x.getMonth()]}${y ? ` ${x.getFullYear()}` : ''}`;
+    })
+    .replace(/(\d{1,2}) (janv\.|févr\.|avr\.|juil\.|sept\.|oct\.|nov\.|déc\.)( \d{4})?/g, (all, d, mo, y) => {
+      const x = demoJour(Number(d), MOIS_ABR.indexOf(mo), y ? Number(y) : null);
+      return `${x.getDate()} ${MOIS_ABR[x.getMonth()]}${y ? ` ${x.getFullYear()}` : ''}`;
+    });
+}
+function decalerIso(v) {
+  if (!DEMO_DECALAGE || typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}/.test(v)) return v;
+  const [y, m, d] = v.slice(0, 10).split('-').map(Number);
+  const x = new Date(y, m - 1, d + DEMO_DECALAGE);
+  return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}${v.slice(10)}`;
+}
+const TEXTES_DEMO = ['summary', 'text', 'quoted', 'subject', 'label', 'aiSummary', 'sujet', 'extrait', 'signature'];
+function decalerDemo(list) {
+  if (!DEMO_DECALAGE) return;
+  list.forEach((o) => {
+    Object.keys(o).forEach((k) => {
+      if (k === 'date' || k === 'due') o[k] = decalerIso(o[k]);
+      else if (TEXTES_DEMO.includes(k)) o[k] = decalerTexte(o[k]);
+      else if (k === 'keyPoints' && Array.isArray(o[k])) o[k] = o[k].map(decalerTexte);
+      else if (k === 'messages' && Array.isArray(o[k])) decalerDemo(o[k]);
+    });
+  });
+}
+[DEMO_CONTACTS, DEMO_DOCUMENTS, DEMO_ACTIONS].forEach(decalerDemo);
+
 // Tableaux « vivants » : remplis par les données de démo ou par Supabase
 const CONTACTS = [...DEMO_CONTACTS];
 const DOCUMENTS = [...DEMO_DOCUMENTS];
@@ -933,7 +973,7 @@ function Thread({ c, highlight, activeMsg, onBack, onAttachments, onCategory, on
               <React.Fragment key={m.id}>
                 {sep && (
                   <div className="flex items-center gap-3 pt-2 text-xs font-medium text-zinc-400">
-                    <div className="h-px flex-1 bg-zinc-200" /><span className="capitalize">{day}</span><div className="h-px flex-1 bg-zinc-200" />
+                    <div className="h-px flex-1 bg-zinc-200" /><span>{day.charAt(0).toUpperCase() + day.slice(1)}</span><div className="h-px flex-1 bg-zinc-200" />
                   </div>
                 )}
                 <div id={`msg-${m.id}`} className={`flex flex-col gap-1 ${mine ? 'items-end' : 'items-start'}`}>
@@ -1038,9 +1078,19 @@ function CategoryTile({ k, list, active, onClick }) {
   );
 }
 
+const PAGE_FILS = 40;
 function ContactsView({ list, query, selected, highlight, activeMsg, onSelect, onAttachments, onCategory, onDeleteMessage, onDeleteThread, onDeleteThreads, reply, onDownload, onNotify }) {
   const [cat, setCat] = useState('Tous');
   const [checked, setChecked] = useState(() => new Set());
+  // Affichage progressif des longues listes (fluide sur téléphone)
+  const [limit, setLimit] = useState(PAGE_FILS);
+  const [more, setMore] = useState({});
+  const sentinel = useRef(null);
+  useEffect(() => {
+    const el = sentinel.current; if (!el || typeof IntersectionObserver === 'undefined') return undefined;
+    const io = new IntersectionObserver((ents) => { if (ents.some((e) => e.isIntersecting)) setLimit((l) => l + PAGE_FILS); }, { rootMargin: '400px' });
+    io.observe(el); return () => io.disconnect();
+  });
   const [unread, setUnread] = useState(false);
   const [smart, setSmart] = useState(null);
   const [showArch, setShowArch] = useState(false);
@@ -1080,6 +1130,7 @@ function ContactsView({ list, query, selected, highlight, activeMsg, onSelect, o
         if (!filtered.length) return;
         const n = i < 0 ? 0 : Math.max(0, Math.min(filtered.length - 1, i + (k === 'j' ? 1 : -1)));
         const c = filtered[n];
+        setLimit((l) => Math.max(l, n + 10));
         onSelect(c.id, null);
         setTimeout(() => { const el = document.getElementById(`card-${c.id}`); if (el) el.scrollIntoView({ block: 'nearest' }); }, 30);
       } else if (k === 'e' && sel && reply && reply.archive) {
@@ -1161,10 +1212,12 @@ function ContactsView({ list, query, selected, highlight, activeMsg, onSelect, o
                   <span className="h-px flex-1 bg-zinc-200" />
                   <ChevronDown className={`h-4 w-4 text-zinc-400 transition-transform ${open ? '' : '-rotate-90'}`} />
                 </button>
-                {open && <div className="space-y-2">{items.map((c) => card(c, true))}</div>}
+                {open && <div className="space-y-2">{(more[k] ? items : items.slice(0, PAGE_FILS)).map((c) => card(c, true))}
+                  {!more[k] && items.length > PAGE_FILS && <button onClick={() => setMore((m) => ({ ...m, [k]: true }))} className="w-full rounded-lg py-2 text-sm font-semibold text-blue-700 hover:bg-blue-50">Afficher les {items.length - PAGE_FILS} autres fils</button>}</div>}
               </section>
             );
-          }) : <div className="space-y-2">{filtered.map((c) => card(c, cat !== 'Tous'))}</div>}
+          }) : <div className="space-y-2">{filtered.slice(0, limit).map((c) => card(c, cat !== 'Tous'))}
+            {filtered.length > limit && <div ref={sentinel} className="py-3 text-center text-xs text-zinc-400">Chargement…</div>}</div>}
           {!filtered.length && <Empty icon={Inbox} title={showArch ? 'Aucun fil archivé' : unread ? 'Tout est lu' : 'Aucun fil trouvé'} text={showArch ? 'Les fils archivés réapparaissent dès qu’un nouveau message arrive.' : unread ? 'Aucun nouveau message depuis votre dernière visite.' : 'Changez de filtre ou de messagerie, ou modifiez la recherche.'} />}
         </div>
       </div>
@@ -2593,7 +2646,7 @@ function SentView({ list, query, onOpen }) {
             const sep = day !== lastDay; lastDay = day;
             return (
               <React.Fragment key={m.id}>
-                {sep && <div className="pt-2 text-xs font-medium capitalize text-zinc-400">{day}</div>}
+                {sep && <div className="pt-2 text-xs font-medium text-zinc-400">{day.charAt(0).toUpperCase() + day.slice(1)}</div>}
                 <button onClick={() => onOpen(c.id, m.id)} className="flex w-full items-start gap-3 rounded-xl border border-zinc-200 bg-white p-3.5 text-left hover:border-zinc-300 hover:shadow-sm">
                   <Avatar c={c} size="h-8 w-8 text-xs" />
                   <div className="min-w-0 flex-1">
@@ -2628,6 +2681,7 @@ const DEMO_PROMOS = [
   { id: 'pr2', de: 'Alucare', email: 'contact@alucare-demo.fr', sujet: '🔥 Le voici enfin : la nouveauté la plus demandée !', extrait: 'C’était la chose la plus demandée chez nous…', date: '2026-12-06T12:55:00', n: 1, nonLu: true },
   { id: 'pr3', de: 'Fnac', email: 'offres@fnac-demo.fr', sujet: 'Black Friday prolongé : jusqu’à -40 %', extrait: 'Profitez encore de nos offres sur le high-tech…', date: '2026-12-04T09:00:00', n: 1, nonLu: false },
 ];
+[DEMO_SPAMS, DEMO_PROMOS].forEach(decalerDemo);
 const FOLDERS = {
   spam: {
     title: 'Spam', icon: ShieldAlert, rowIcon: 'bg-red-50 text-red-600', warn: true,
@@ -3820,19 +3874,23 @@ export default function Clarimail() {
   // Relève des nouveaux mails toutes les 10 secondes tant que Clarimail est ouvert (service Google Apps Script)
   useEffect(() => {
     if (!live || !isAppsScript(config && config.n8n)) return undefined;
-    let busy = false; let stop = false;
+    let busy = false; let stop = false; let lastTick = 0; let lastActive = Date.now();
+    const active = () => { lastActive = Date.now(); };
     const tick = async () => {
       if (busy || stop || document.hidden) return;
-      busy = true;
+      // Sans activité depuis 5 min : une relève par minute seulement (économise les quotas Gmail et la batterie)
+      if (Date.now() - lastActive > 300000 && Date.now() - lastTick < 60000) return;
+      busy = true; lastTick = Date.now();
       try { const j = await callN8n({ action: 'sync' }); if (!stop && j.nouveaux > 0) { await load(true); notify(j.nouveaux > 1 ? `${j.nouveaux} nouveaux e-mails classés` : 'Nouvel e-mail classé'); } }
       catch (e) { /* on réessaie au prochain tour */ }
       finally { busy = false; }
     };
     tick();
     const id = setInterval(tick, 10000);
-    const vis = () => { if (!document.hidden) tick(); };
+    const vis = () => { if (!document.hidden) { active(); tick(); } };
     document.addEventListener('visibilitychange', vis);
-    return () => { stop = true; clearInterval(id); document.removeEventListener('visibilitychange', vis); };
+    ['pointerdown', 'keydown', 'wheel', 'touchstart'].forEach((ev) => window.addEventListener(ev, active, { passive: true }));
+    return () => { stop = true; clearInterval(id); document.removeEventListener('visibilitychange', vis); ['pointerdown', 'keydown', 'wheel', 'touchstart'].forEach((ev) => window.removeEventListener(ev, active)); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [live, config && config.n8n]);
   fileFetcher = live && config.n8n ? async (d) => {
@@ -3916,7 +3974,7 @@ export default function Clarimail() {
   const DEMO_TRASH = useRef([
     { id: 'tr1', de: 'Promo Flash', email: 'deals@mega-promo.shop', sujet: 'Dernière chance : -70 % ce week-end', extrait: 'Nos meilleures offres de l’année…', date: '2026-12-01T10:00:00', n: 1, nonLu: false },
     { id: 'tr2', de: 'Ancien collègue', email: 'paul.ancien@exemple.fr', sujet: 'Re: pot de départ', extrait: 'Merci encore pour l’organisation !', date: '2026-11-28T18:30:00', n: 2, nonLu: false },
-  ]).current;
+  ].map((x) => ({ ...x, date: decalerIso(x.date) }))).current;
   const demoTrashMeta = useRef({ auto: true, dernier: Date.now() - 2 * 864e5 }).current;
   const trashApi = {
     available: spamApi.available,
