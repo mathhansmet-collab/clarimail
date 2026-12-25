@@ -44,3 +44,11 @@ mark.cl-d,mark.cl-e,mark.cl-p,mark.cl-q{color:inherit;-webkit-box-decoration-bre
 .dark .cm-check.cm-unc:hover{border-color:#60a5fa;color:#3b82f6}
 .dark .cm-check.cm-on{background:#3b82f6;color:#fff}
 .cm-check{opacity:1!important}
+/* Identité visuelle */
+.cm-logo{background:linear-gradient(135deg,#2563eb 0%,#7c3aed 100%)}
+.cm-unread{box-shadow:inset 3px 0 0 #2563eb,0 1px 2px rgba(0,0,0,.05)}
+.dark .cm-unread{box-shadow:inset 3px 0 0 #60a5fa}
+.cm-noscroll{scrollbar-width:none}.cm-noscroll::-webkit-scrollbar{display:none}
+button,a,[role=button]{-webkit-tap-highlight-color:transparent}
+::selection{background:#bfdbfe;color:#0b1433}
+.dark ::selection{background:#1e3a8a;color:#fff}

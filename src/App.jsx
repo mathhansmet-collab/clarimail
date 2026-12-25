@@ -497,7 +497,7 @@ function Pill({ active, onClick, children, count }) {
 }
 function Logo() {
   return (
-    <div className="grid h-8 w-8 place-items-center rounded-lg bg-zinc-900 text-white">
+    <div className="cm-logo grid h-8 w-8 place-items-center rounded-lg text-white shadow-sm">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <rect x="3" y="5" width="18" height="14" rx="3" /><path d="m3.5 7 8.5 6 8.5-6" /><path d="M8 16h4" strokeOpacity=".55" />
       </svg>
@@ -534,9 +534,9 @@ const markSeen = (c) => { if (c) { SEEN[c.id] = lastMsg(c).date; saveSeen(); } }
 function Sidebar({ tab, setTab, counts, accounts, scan, onScan, onAdd, onClose, live, onConnect, onSettings, onLogout, theme, onTheme, onCompose }) {
   const dark = theme === 'dark' || (theme === 'auto' && systemDark());
   const nav = [
-    { id: 'contacts', label: 'Contacts & Discussions', icon: Users, count: counts.threads, alert: counts.unread, hint: 'fils actifs' },
-    { id: 'sent', label: 'Messages envoyés', icon: Send, count: counts.sent, hint: 'mails envoyés' },
-    { id: 'docs', label: 'Documents & Factures', icon: FileText, count: counts.docs, hint: 'fichiers extraits' },
+    { id: 'contacts', label: 'Discussions', icon: Users, count: counts.threads, alert: counts.unread, hint: 'fils actifs' },
+    { id: 'sent', label: 'Envoyés', icon: Send, count: counts.sent, hint: 'mails envoyés' },
+    { id: 'docs', label: 'Documents', icon: FileText, count: counts.docs, hint: 'fichiers extraits' },
     { id: 'todo', label: 'À faire', icon: ListChecks, count: counts.todo, alert: counts.urgent, hint: 'échéances en cours' },
     { id: 'promo', label: 'Promotions', icon: Tag, count: counts.promo, hint: 'publicités non lues' },
     { id: 'spam', label: 'Spam', icon: ShieldAlert, count: counts.spam, hint: 'mails indésirables' },
@@ -641,7 +641,7 @@ function ContactCard({ c, active, onClick, hideCat, checked, selecting, onCheck 
         </span>
       </label>
     )}
-    <button id={`card-${c.id}`} onClick={onClick} className={`w-full scroll-mt-24 rounded-xl border p-3.5 text-left transition-all ${checked ? 'border-blue-400 bg-blue-50 ring-1 ring-blue-300' : active ? 'border-blue-300 bg-blue-50 ring-1 ring-blue-200' : fresh ? 'border-blue-200 bg-white shadow-sm hover:border-blue-300' : 'border-zinc-200 bg-white hover:border-zinc-300 hover:shadow-sm'}`}>
+    <button id={`card-${c.id}`} onClick={onClick} className={`w-full scroll-mt-24 rounded-xl border p-3.5 text-left transition-all ${checked ? 'border-blue-400 bg-blue-50 ring-1 ring-blue-300' : active ? 'border-blue-300 bg-blue-50 ring-1 ring-blue-200' : fresh ? 'cm-unread border-blue-200 bg-white shadow-sm hover:border-blue-300' : 'border-zinc-200 bg-white hover:border-zinc-300 hover:shadow-sm'}`}>
       <div className="flex items-start gap-3">
         <Avatar c={c} />
         <div className="min-w-0 flex-1">
@@ -1057,9 +1057,11 @@ const dialogOpen = () => Boolean(document.querySelector('[role="dialog"], [role=
 function SmartTile({ f, n, active, onClick }) {
   const Icon = f.icon;
   return (
-    <button onClick={onClick} aria-pressed={active} className={`flex min-w-[7.5rem] shrink-0 items-center gap-2 rounded-lg border px-2.5 py-2 text-left transition-colors sm:min-w-0 sm:shrink ${active ? 'border-blue-600 bg-blue-600 text-white shadow-sm' : `border-zinc-200 bg-white hover:border-zinc-300 ${n ? '' : 'opacity-50'}`}`}>
-      <span className={`grid h-7 w-7 shrink-0 place-items-center rounded-md ${active ? 'bg-blue-500 text-white' : 'bg-zinc-100 text-zinc-600'}`}><Icon className="h-4 w-4" /></span>
-      <span className="min-w-0"><span className={`block truncate text-xs font-medium ${active ? 'text-blue-50' : 'text-zinc-600'}`}>{f.label}</span><span className={`block text-base font-semibold leading-tight tabular-nums ${active ? 'text-white' : 'text-zinc-900'}`}>{n}</span></span>
+    <button onClick={onClick} aria-pressed={active} title={`${f.label} : ${n} fil${n > 1 ? 's' : ''}`}
+      className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border pl-2.5 pr-3 text-sm font-medium transition-colors ${active ? 'border-blue-600 bg-blue-600 text-white shadow-sm' : `border-zinc-200 bg-white text-zinc-700 hover:border-zinc-300 hover:bg-zinc-50 ${n ? '' : 'opacity-50'}`}`}>
+      <Icon className={`h-4 w-4 ${active ? 'text-white' : 'text-zinc-500'}`} />
+      <span className="whitespace-nowrap">{f.label}</span>
+      <span className={`rounded-full px-1.5 text-xs font-bold tabular-nums ${active ? 'bg-white/20 text-white' : 'bg-zinc-100 text-zinc-700'}`}>{n}</span>
     </button>
   );
 }
@@ -1166,7 +1168,7 @@ function ContactsView({ list, query, selected, highlight, activeMsg, onSelect, o
               <button onClick={() => setGrouped(false)} aria-pressed={!grouped} title="Liste chronologique" className={`grid h-7 w-7 place-items-center rounded-md ${!grouped ? 'bg-zinc-900 text-white' : 'text-zinc-500 hover:text-zinc-900'}`}><LayoutList className="h-4 w-4" /></button>
             </div>
           </div>
-          <div role="group" aria-label="Filtres rapides" className="-mx-4 mt-3 flex gap-1.5 overflow-x-auto px-4 pb-1 sm:mx-0 sm:grid sm:grid-cols-2 sm:overflow-visible sm:px-0 sm:pb-0">
+          <div role="group" aria-label="Filtres rapides" className="cm-noscroll -mx-4 mt-3 flex gap-1.5 overflow-x-auto px-4 pb-1 sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0 sm:pb-0">
             {SMART.map((f) => <SmartTile key={f.id} f={f} n={searched.filter(f.test).length} active={smart === f.id} onClick={() => setSmart(smart === f.id ? null : f.id)} />)}
           </div>
           <div className="-mx-4 mt-1.5 flex gap-1.5 overflow-x-auto px-4 pb-1 sm:mx-0 sm:grid sm:grid-cols-3 sm:overflow-visible sm:px-0 sm:pb-0">
@@ -3046,7 +3048,7 @@ function Briefing({ onOpen }) {
       )}
       {pjs.length > 0 && (
         <div className="mt-2">
-          <div className="text-xs font-semibold uppercase tracking-wide text-zinc-500">📎 Pièces jointes reçues cette semaine · {pjs.length}</div>
+          <div className="text-xs font-semibold uppercase tracking-wide text-zinc-500">📎 Pièces jointes de la semaine · {pjs.length}</div>
           {pjs.slice(0, 2).map((d) => <button key={d.id} onClick={() => onOpen({ kind: 'doc', id: d.id })} className={row}><Paperclip className="h-3.5 w-3.5 shrink-0 text-zinc-400" /><span className="truncate">{d.name}</span></button>)}
         </div>
       )}
@@ -4131,7 +4133,7 @@ export default function Clarimail() {
       <main className="flex min-w-0 flex-1 flex-col">
         {!config && (
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-900">
-            <span className="min-w-0 flex-1"><b className="font-semibold">Mode démo</b> : données fictives.</span>
+            <span className="min-w-0 flex-1"><b className="font-semibold">Mode démo</b><span className="hidden sm:inline"> : données fictives.</span></span>
             <button onClick={goConnect} className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-zinc-900 px-3 text-sm font-medium text-white hover:bg-zinc-800">{DEFAULT_CONFIG ? 'Se connecter' : 'Connecter ma base Supabase'}</button>
           </div>
         )}
@@ -4159,8 +4161,8 @@ export default function Clarimail() {
             <Sparkles className="h-4 w-4" />IA{assistant ? <PanelRightClose className="hidden h-4 w-4 sm:block" /> : <PanelRightOpen className="hidden h-4 w-4 sm:block" />}
           </button>
         </header>
-        {['contacts', 'docs', 'todo'].includes(tab) && !(tab === 'contacts' && selected) && (
-          <div role="group" aria-label="Filtrer par compte" className="flex shrink-0 items-center gap-1 border-b border-zinc-200 px-3 py-1.5 sm:px-4">
+        {['contacts', 'docs', 'todo'].includes(tab) && (
+          <div role="group" aria-label="Filtrer par compte" className={`${tab === 'contacts' && selected ? 'hidden xl:flex' : 'flex'} shrink-0 items-center gap-1 border-b border-zinc-200 px-3 py-1.5 sm:px-4`}>
             {[['all', 'Tous'], ['gmail', 'Gmail'], ['outlook', 'Outlook']].map(([v, l]) => {
               const n = v === 'all' ? CONTACTS.length : CONTACTS.filter((c) => c.source === v).length;
               return (
